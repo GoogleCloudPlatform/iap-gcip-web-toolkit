@@ -20,7 +20,11 @@ import * as nock from 'nock';
 import * as sinon from 'sinon';
 import {AccessTokenManager} from '../../../../server/api/token-manager';
 import {ApplicationData} from '../../../../server/api/metadata-server';
-import {CloudStorageHandler} from '../../../../server/api/cloud-storage-handler';
+import {
+  CloudStorageHandler,
+  DEFAULT_ERROR_MESSAGE_BUCKET_OWNERSHIP,
+  isBucketOwnershipError,
+} from '../../../../server/api/cloud-storage-handler';
 
 describe('CloudStorageHandler', () => {
   let stubs: sinon.SinonStub[] = [];
@@ -106,6 +110,248 @@ describe('CloudStorageHandler', () => {
     mockedRequests.forEach((mockedRequest) => mockedRequest.done());
     mockedRequests = [];
     nock.cleanAll();
+  });
+
+  describe('verifyBucketOwnership()', () => {
+    it('should call expected endpoint and resolve when projectNumber matches', () => {
+      const bucketName = 'my-bucket';
+      const scope = nock('https://storage.googleapis.com', {
+        reqheaders: {
+          'Authorization': `Bearer ${ACCESS_TOKEN}`,
+        },
+      }).get(`/storage/v1/b/${bucketName}?fields=projectNumber`)
+        .reply(200, {
+          projectNumber: PROJECT_NUMBER,
+        });
+      mockedRequests.push(scope);
+
+      return cloudStorageHandler.verifyBucketOwnership(bucketName, PROJECT_NUMBER)
+        .then(() => {
+          expect(app.log).to.have.been.calledTwice;
+          expect((app.log as sinon.SinonStub).firstCall).to.be.calledWith(
+            `GET to https://storage.googleapis.com/storage/v1/b/${bucketName}?fields=projectNumber`);
+          expect((app.log as sinon.SinonStub).secondCall).to.be.calledWith('200 response');
+        });
+    });
+
+    it('should resolve when projectNumber is returned as a number', () => {
+      const bucketName = 'my-bucket';
+      const scope = nock('https://storage.googleapis.com', {
+        reqheaders: {
+          'Authorization': `Bearer ${ACCESS_TOKEN}`,
+        },
+      }).get(`/storage/v1/b/${bucketName}?fields=projectNumber`)
+        .reply(200, {
+          projectNumber: Number(PROJECT_NUMBER),
+        });
+      mockedRequests.push(scope);
+
+      return cloudStorageHandler.verifyBucketOwnership(bucketName, PROJECT_NUMBER);
+    });
+
+    it('should URL-encode bucketName in metadata request', () => {
+      const bucketName = 'my-bucket/../other';
+      const encoded = encodeURIComponent(bucketName);
+      const scope = nock('https://storage.googleapis.com', {
+        reqheaders: {
+          'Authorization': `Bearer ${ACCESS_TOKEN}`,
+        },
+      }).get(`/storage/v1/b/${encoded}?fields=projectNumber`)
+        .reply(200, {
+          projectNumber: PROJECT_NUMBER,
+        });
+      mockedRequests.push(scope);
+
+      return cloudStorageHandler.verifyBucketOwnership(bucketName, PROJECT_NUMBER);
+    });
+
+    it('should fail closed with a bucket ownership error when projectNumber does not match', () => {
+      const bucketName = 'squatted-bucket';
+      const attackerProjectNumber = '9999999999';
+      const scope = nock('https://storage.googleapis.com', {
+        reqheaders: {
+          'Authorization': `Bearer ${ACCESS_TOKEN}`,
+        },
+      }).get(`/storage/v1/b/${bucketName}?fields=projectNumber`)
+        .reply(200, {
+          projectNumber: attackerProjectNumber,
+        });
+      mockedRequests.push(scope);
+
+      return cloudStorageHandler.verifyBucketOwnership(bucketName, PROJECT_NUMBER)
+        .then(() => {
+          throw new Error('Unexpected success');
+        })
+        .catch((error) => {
+          expect(isBucketOwnershipError(error)).to.be.true;
+          expect(error.cloudCompliant).to.be.true;
+          expect(error.statusCode).to.equal(403);
+          expect(error.message).to.equal(DEFAULT_ERROR_MESSAGE_BUCKET_OWNERSHIP);
+          expect(error.rawResponse).to.deep.equal({
+            error: {
+              code: 403,
+              status: 'PERMISSION_DENIED',
+              message: DEFAULT_ERROR_MESSAGE_BUCKET_OWNERSHIP,
+            },
+          });
+          expect(JSON.stringify(error.rawResponse)).to.not.contain(PROJECT_NUMBER);
+          expect(JSON.stringify(error.rawResponse)).to.not.contain(attackerProjectNumber);
+        });
+    });
+
+    it('should fail closed with a bucket ownership error for missing, null, non-numeric, or array projectNumber',
+        () => {
+      const bucketName = 'malformed-bucket';
+      const invalidPayloads: any[] = [
+        {},
+        {projectNumber: null},
+        {projectNumber: ''},
+        {projectNumber: 'not-a-number'},
+        {projectNumber: [PROJECT_NUMBER]},
+      ];
+      let chain = Promise.resolve();
+      invalidPayloads.forEach((payload) => {
+        chain = chain.then(() => {
+          const scope = nock('https://storage.googleapis.com', {
+            reqheaders: {
+              'Authorization': `Bearer ${ACCESS_TOKEN}`,
+            },
+          }).get(`/storage/v1/b/${bucketName}?fields=projectNumber`)
+            .reply(200, payload);
+          mockedRequests.push(scope);
+
+          return cloudStorageHandler.verifyBucketOwnership(bucketName, PROJECT_NUMBER)
+            .then(() => {
+              throw new Error('Unexpected success');
+            })
+            .catch((error) => {
+              expect(isBucketOwnershipError(error)).to.be.true;
+              expect(error.statusCode).to.equal(403);
+            });
+        });
+      });
+      return chain;
+    });
+
+    it('should fail closed with a bucket ownership error when response body is invalid JSON', () => {
+      const bucketName = 'invalid-json-bucket';
+      const scope = nock('https://storage.googleapis.com', {
+        reqheaders: {
+          'Authorization': `Bearer ${ACCESS_TOKEN}`,
+        },
+      }).get(`/storage/v1/b/${bucketName}?fields=projectNumber`)
+        .reply(200, 'not-valid-json');
+      mockedRequests.push(scope);
+
+      return cloudStorageHandler.verifyBucketOwnership(bucketName, PROJECT_NUMBER)
+        .then(() => {
+          throw new Error('Unexpected success');
+        })
+        .catch((error) => {
+          expect(isBucketOwnershipError(error)).to.be.true;
+          expect(error.statusCode).to.equal(403);
+        });
+    });
+
+    it('should fail closed without HTTP request when bucketName or expectedProjectNumber is invalid', () => {
+      const getAccessTokenStub = sinon.stub(accessTokenManager, 'getAccessToken')
+        .resolves(ACCESS_TOKEN);
+      stubs.push(getAccessTokenStub);
+      const invalidCases: [string, string][] = [
+        ['', PROJECT_NUMBER],
+        ['   ', PROJECT_NUMBER],
+        ['my-bucket', ''],
+        ['my-bucket', 'not-numeric'],
+      ];
+      let chain = Promise.resolve();
+      invalidCases.forEach(([bucketName, expectedProjectNumber]) => {
+        chain = chain.then(() => {
+          return cloudStorageHandler.verifyBucketOwnership(bucketName, expectedProjectNumber)
+            .then(() => {
+              throw new Error('Unexpected success');
+            })
+            .catch((error) => {
+              expect(isBucketOwnershipError(error)).to.be.true;
+              expect(error.statusCode).to.equal(403);
+            });
+        });
+      });
+      return chain.then(() => {
+        expect(getAccessTokenStub).to.not.have.been.called;
+        expect(app.log).to.not.have.been.called;
+      });
+    });
+
+    it('should propagate 404, 403, and 401 errors without wrapping as a bucket ownership error', () => {
+      const bucketName = 'my-bucket';
+      const cases = [
+        {
+          code: 404,
+          body: {
+            error: {
+              code: 404,
+              message: 'The specified bucket does not exist.',
+            },
+          },
+        },
+        {
+          code: 403,
+          body: {
+            error: {
+              code: 403,
+              message: 'Caller does not have storage.buckets.get access.',
+            },
+          },
+        },
+        {
+          code: 401,
+          body: {
+            error: {
+              code: 401,
+              message: 'Invalid Credentials',
+            },
+          },
+        },
+      ];
+      let chain = Promise.resolve();
+      cases.forEach(({code, body}) => {
+        chain = chain.then(() => {
+          const scope = nock('https://storage.googleapis.com', {
+            reqheaders: {
+              'Authorization': `Bearer ${ACCESS_TOKEN}`,
+            },
+          }).get(`/storage/v1/b/${bucketName}?fields=projectNumber`)
+            .reply(code, body);
+          mockedRequests.push(scope);
+
+          return cloudStorageHandler.verifyBucketOwnership(bucketName, PROJECT_NUMBER)
+            .then(() => {
+              throw new Error('Unexpected success');
+            })
+            .catch((error) => {
+              expect(isBucketOwnershipError(error)).to.be.false;
+              expect(error.statusCode).to.equal(code);
+              expect(error.message).to.equal(body.error.message);
+            });
+        });
+      });
+      return chain;
+    });
+
+    it('should fail with expected error when access token is not determined', () => {
+      const expectedError = new Error('Invalid credentials');
+      const bucketName = 'my-bucket';
+      const stub = sinon.stub(accessTokenManager, 'getAccessToken').rejects(expectedError);
+      stubs.push(stub);
+
+      return cloudStorageHandler.verifyBucketOwnership(bucketName, PROJECT_NUMBER)
+        .then(() => {
+          throw new Error('Unexpected success');
+        })
+        .catch((error) => {
+          expect(error).to.be.equal(expectedError);
+        });
+    });
   });
 
   describe('createBucket()', () => {

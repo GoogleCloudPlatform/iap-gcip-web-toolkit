@@ -27,7 +27,8 @@ import * as sinon from 'sinon';
 import * as http from 'http';
 import {
   AuthServer, AUTH_SERVER_SCOPES, HOSTED_UI_VERSION, MAX_BUCKET_STRING_LENGTH,
-  ALLOWED_LAST_CHAR,
+  ALLOWED_LAST_CHAR, BUCKET_WARNING_THROTTLE_MS, DEFAULT_ERROR_MESSAGE_ACCESS_DERIVED_BUCKET,
+  DEFAULT_ERROR_MESSAGE_CREATE_DERIVED_BUCKET,
 } from '../../../server/auth-server';
 import express = require('express');
 import * as storage from '../../../server/api/cloud-storage-handler';
@@ -56,6 +57,7 @@ const expect = chai.expect;
 function createError(expectedResponse: ErrorResponse) {
   const expectedError = new Error(expectedResponse.error.message);
   addReadonlyGetter(expectedError, 'cloudCompliant', true);
+  addReadonlyGetter(expectedError, 'statusCode', expectedResponse.error.code);
   addReadonlyGetter(expectedError, 'rawResponse', expectedResponse);
   return expectedError;
 }
@@ -356,8 +358,8 @@ describe('AuthServer', () => {
       });
     });
 
-    it('creates bucket if readFile 404s', () => {
-      // HTTP status code alone should be sufficient to inform that the file is not found.
+    it('creates bucket if verifyBucketOwnership 404s', () => {
+      // HTTP status code alone should be sufficient to inform that the bucket is not found.
       const notFoundError = {
         statusCode: 404,
         message: 'Unexpected message',
@@ -372,9 +374,12 @@ describe('AuthServer', () => {
       const getProjectNumberStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectNumber')
         .resolves(PROJECT_NUMBER);
       stubs.push(getProjectNumberStub);
-      // Get Storage bucket.
-      const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile')
-        .rejects(notFoundError);
+      // Verify Storage bucket ownership.
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership')
+          .rejects(notFoundError);
+      stubs.push(verifyBucketOwnershipStub);
+      const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile');
       stubs.push(readFileStub);
       // Create Storage bucket.
       const createBucketStub = sinon.stub(storage.CloudStorageHandler.prototype, 'createBucket')
@@ -402,10 +407,13 @@ describe('AuthServer', () => {
           // Metadata server initialized with expected OAuth scopes.
           expect(metadataServerSpy).to.have.been.calledOnce
             .and.calledWith(AUTH_SERVER_SCOPES);
-          // readFile first called.
-          expect(readFileStub).to.have.been.calledOnce.and.calledWith(bucketName, fileName);
+          // verifyBucketOwnership first called.
+          expect(verifyBucketOwnershipStub).to.have.been.calledOnce
+            .and.calledWith(bucketName, PROJECT_NUMBER);
+          expect(readFileStub).to.not.have.been.called;
           // Bucket should be created next.
-          expect(createBucketStub).to.have.been.calledOnce.and.calledWith(bucketName).and.calledAfter(readFileStub);
+          expect(createBucketStub).to.have.been.calledOnce.and.calledWith(bucketName)
+            .and.calledAfter(verifyBucketOwnershipStub);
           // writeFile should be called last.
           expect(writeFileStub).to.have.been.calledOnce.and.calledWith(bucketName, fileName, config)
             .and.calledAfter(createBucketStub);
@@ -425,10 +433,11 @@ describe('AuthServer', () => {
       const getProjectNumberStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectNumber')
         .resolves(PROJECT_NUMBER);
       stubs.push(getProjectNumberStub);
-      // Get Storage bucket.
-      const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile')
-        .rejects(notFoundError);
-      stubs.push(readFileStub);
+      // Verify Storage bucket ownership.
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership')
+          .rejects(notFoundError);
+      stubs.push(verifyBucketOwnershipStub);
       // Create Storage bucket.
       const createBucketStub = sinon.stub(storage.CloudStorageHandler.prototype, 'createBucket')
         .resolves();
@@ -455,10 +464,12 @@ describe('AuthServer', () => {
           // Metadata server initialized with expected OAuth scopes.
           expect(metadataServerSpy).to.have.been.calledOnce
             .and.calledWith(AUTH_SERVER_SCOPES);
-          // readFile first called.
-          expect(readFileStub).to.have.been.calledOnce.and.calledWith(bucketName, fileName);
+          // verifyBucketOwnership first called.
+          expect(verifyBucketOwnershipStub).to.have.been.calledOnce
+            .and.calledWith(bucketName, PROJECT_NUMBER);
           // Bucket should be created next.
-          expect(createBucketStub).to.have.been.calledOnce.and.calledWith(bucketName).and.calledAfter(readFileStub);
+          expect(createBucketStub).to.have.been.calledOnce.and.calledWith(bucketName)
+            .and.calledAfter(verifyBucketOwnershipStub);
           // writeFile should be called last.
           expect(writeFileStub).to.have.been.calledOnce.and.calledWith(bucketName, fileName, config)
             .and.calledAfter(createBucketStub);
@@ -485,10 +496,11 @@ describe('AuthServer', () => {
       const getProjectNumberStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectNumber')
         .resolves(PROJECT_NUMBER);
       stubs.push(getProjectNumberStub);
-      // Get Storage bucket.
-      const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile')
-        .rejects(notFoundError);
-      stubs.push(readFileStub);
+      // Verify Storage bucket ownership.
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership')
+          .rejects(notFoundError);
+      stubs.push(verifyBucketOwnershipStub);
       // Create Storage bucket.
       const createBucketStub = sinon.stub(storage.CloudStorageHandler.prototype, 'createBucket')
         .resolves();
@@ -515,11 +527,12 @@ describe('AuthServer', () => {
           // Metadata server initialized with expected OAuth scopes.
           expect(metadataServerSpy).to.have.been.calledOnce
             .and.calledWith(AUTH_SERVER_SCOPES);
-          // readFile first called.
-          expect(readFileStub).to.have.been.calledOnce.and.calledWith(expectedBucketName, fileName);
+          // verifyBucketOwnership first called.
+          expect(verifyBucketOwnershipStub).to.have.been.calledOnce
+            .and.calledWith(expectedBucketName, PROJECT_NUMBER);
           // Bucket should be created next.
           expect(createBucketStub).to.have.been.calledOnce.and.calledWith(expectedBucketName)
-            .and.calledAfter(readFileStub);
+            .and.calledAfter(verifyBucketOwnershipStub);
           // writeFile should be called last.
           expect(writeFileStub).to.have.been.calledOnce.and
             .calledWith(expectedBucketName, fileName, config).and.calledAfter(createBucketStub);
@@ -545,10 +558,11 @@ describe('AuthServer', () => {
       const getProjectNumberStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectNumber')
         .resolves(PROJECT_NUMBER);
       stubs.push(getProjectNumberStub);
-      // Get Storage bucket.
-      const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile')
-        .rejects(notFoundError);
-      stubs.push(readFileStub);
+      // Verify Storage bucket ownership.
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership')
+          .rejects(notFoundError);
+      stubs.push(verifyBucketOwnershipStub);
       // Create Storage bucket.
       const createBucketStub = sinon.stub(storage.CloudStorageHandler.prototype, 'createBucket')
         .resolves();
@@ -575,11 +589,12 @@ describe('AuthServer', () => {
           // Metadata server initialized with expected OAuth scopes.
           expect(metadataServerSpy).to.have.been.calledOnce
             .and.calledWith(AUTH_SERVER_SCOPES);
-          // readFile first called.
-          expect(readFileStub).to.have.been.calledOnce.and.calledWith(expectedBucketName, fileName);
+          // verifyBucketOwnership first called.
+          expect(verifyBucketOwnershipStub).to.have.been.calledOnce
+            .and.calledWith(expectedBucketName, PROJECT_NUMBER);
           // Bucket should be created next.
           expect(createBucketStub).to.have.been.calledOnce.and.calledWith(expectedBucketName)
-            .and.calledAfter(readFileStub);
+            .and.calledAfter(verifyBucketOwnershipStub);
           // writeFile should be called last.
           expect(writeFileStub).to.have.been.calledOnce.and
             .calledWith(expectedBucketName, fileName, config).and.calledAfter(createBucketStub);
@@ -598,9 +613,12 @@ describe('AuthServer', () => {
       const getProjectNumberStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectNumber')
         .resolves(PROJECT_NUMBER);
       stubs.push(getProjectNumberStub);
-      // Get Storage bucket. Simulate bucket already created.
-      const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile')
-        .resolves(config);
+      // Verify Storage bucket ownership. Simulate owned bucket already created.
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership')
+          .resolves();
+      stubs.push(verifyBucketOwnershipStub);
+      const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile');
       stubs.push(readFileStub);
       // Create Storage bucket.
       const createBucketStub = sinon.stub(storage.CloudStorageHandler.prototype, 'createBucket')
@@ -628,40 +646,40 @@ describe('AuthServer', () => {
           // Metadata server initialized with expected OAuth scopes.
           expect(metadataServerSpy).to.have.been.calledOnce
             .and.calledWith(AUTH_SERVER_SCOPES);
-          // readFile first called.
-          expect(readFileStub).to.have.been.calledOnce.and.calledWith(bucketName, fileName);
+          // verifyBucketOwnership first called.
+          expect(verifyBucketOwnershipStub).to.have.been.calledOnce
+            .and.calledWith(bucketName, PROJECT_NUMBER);
+          expect(readFileStub).to.not.have.been.called;
           // createBucket should not be called.
           expect(createBucketStub).to.not.have.been.called;
           // writeFile should be called last.
           expect(writeFileStub).to.have.been.calledOnce.and.calledWith(bucketName, fileName, config)
-            .and.calledAfter(readFileStub);
+            .and.calledAfter(verifyBucketOwnershipStub);
           expect(response.text).to.equal(JSON.stringify(expectedResponse));
         });
     });
 
-    it('saves to GCS_BUCKET_NAME environment variable if available', () => {
-      process.env.GCS_BUCKET_NAME = 'custom-bucket-name';
-      const notFoundError = new Error('Not found');
+    it('saves directly to GCS_BUCKET_NAME environment variable when bucket already exists (including empty)', () => {
+      process.env.GCS_BUCKET_NAME = '  custom-bucket-name \n';
       const expectedResponse = {
         status: 200,
         message: 'Changes successfully saved.',
       };
       const personalAccessToken = 'PERSONAL_ACCESS_TOKEN';
       const fileName = 'config.json';
-      // Environment variable should be used for the bucket name.
-      const bucketName = process.env.GCS_BUCKET_NAME;
+      // Trimmed environment variable should be used for the bucket name.
+      const bucketName = 'custom-bucket-name';
       const getProjectNumberStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectNumber')
         .resolves(PROJECT_NUMBER);
       stubs.push(getProjectNumberStub);
-      // Get Storage bucket.
-      const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile')
-        .rejects(notFoundError);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership');
+      stubs.push(verifyBucketOwnershipStub);
+      const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile');
       stubs.push(readFileStub);
-      // Create Storage bucket.
       const createBucketStub = sinon.stub(storage.CloudStorageHandler.prototype, 'createBucket')
         .resolves();
       stubs.push(createBucketStub);
-      // Save Storage bucket.
       const writeFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'writeFile')
         .resolves();
       stubs.push(writeFileStub);
@@ -683,14 +701,180 @@ describe('AuthServer', () => {
           // Metadata server initialized with expected OAuth scopes.
           expect(metadataServerSpy).to.have.been.calledOnce
             .and.calledWith(AUTH_SERVER_SCOPES);
-          // readFile first called.
-          expect(readFileStub).to.have.been.calledOnce.and.calledWith(bucketName, fileName);
-          // Bucket should be created next.
-          expect(createBucketStub).to.have.been.calledOnce.and.calledWith(bucketName).and.calledAfter(readFileStub);
-          // writeFile should be called last.
-          expect(writeFileStub).to.have.been.calledOnce.and.calledWith(bucketName, fileName, config)
-            .and.calledAfter(createBucketStub);
+          // Explicit GCS_BUCKET_NAME skips derived-bucket ownership check and writes directly.
+          expect(verifyBucketOwnershipStub).to.not.have.been.called;
+          expect(readFileStub).to.not.have.been.called;
+          expect(createBucketStub).to.not.have.been.called;
+          expect(writeFileStub).to.have.been.calledOnce.and.calledWith(bucketName, fileName, config);
           expect(response.text).to.equal(JSON.stringify(expectedResponse));
+        });
+    });
+
+    it('creates GCS_BUCKET_NAME bucket on 404, retries writeFile, and fails without retry on 409', () => {
+      process.env.GCS_BUCKET_NAME = 'custom-bucket-name';
+      const notFoundError = createError({
+        error: {
+          code: 404,
+          message: 'Not Found',
+        },
+      });
+      const conflictResponse = {
+        error: {
+          code: 409,
+          status: 'ALREADY_EXISTS',
+          message: 'Sorry, that bucket name is not available.',
+        },
+      };
+      const conflictError = createError(conflictResponse);
+      const expectedResponse = {
+        status: 200,
+        message: 'Changes successfully saved.',
+      };
+      const personalAccessToken = 'PERSONAL_ACCESS_TOKEN';
+      const fileName = 'config.json';
+      const bucketName = 'custom-bucket-name';
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership');
+      stubs.push(verifyBucketOwnershipStub);
+      const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile');
+      stubs.push(readFileStub);
+      const createBucketStub = sinon.stub(storage.CloudStorageHandler.prototype, 'createBucket');
+      createBucketStub.onCall(0).resolves();
+      createBucketStub.onCall(1).rejects(conflictError);
+      stubs.push(createBucketStub);
+      const writeFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'writeFile');
+      writeFileStub.onCall(0).rejects(notFoundError);
+      writeFileStub.onCall(1).resolves();
+      writeFileStub.onCall(2).rejects(notFoundError);
+      stubs.push(writeFileStub);
+
+      return request(authServer.server)
+        .post('/set_admin_config')
+        .send(config)
+        .set({'Authorization': `Bearer ${personalAccessToken}`})
+        .expect('Content-Type', /json/)
+        .expect(200)
+        .then((response) => {
+          expect(verifyBucketOwnershipStub).to.not.have.been.called;
+          expect(readFileStub).to.not.have.been.called;
+          expect(createBucketStub).to.have.been.calledOnce.and.calledWith(bucketName);
+          expect(writeFileStub).to.have.been.calledTwice;
+          expect(writeFileStub.firstCall).to.have.been.calledWith(bucketName, fileName, config);
+          expect(writeFileStub.secondCall).to.have.been.calledWith(bucketName, fileName, config);
+          expect(createBucketStub.firstCall).to.have.been.calledAfter(writeFileStub.firstCall);
+          expect(writeFileStub.secondCall).to.have.been.calledAfter(createBucketStub.firstCall);
+          expect(response.text).to.equal(JSON.stringify(expectedResponse));
+
+          // If createBucket fails with 409 for explicit GCS_BUCKET_NAME, fail without retrying writeFile.
+          return request(authServer.server)
+            .post('/set_admin_config')
+            .send(config)
+            .set({'Authorization': `Bearer ${personalAccessToken}`})
+            .expect('Content-Type', /json/)
+            .expect(409);
+        })
+        .then((response) => {
+          expect(JSON.parse(response.text)).to.deep.equal(conflictResponse);
+          expect(createBucketStub).to.have.been.calledTwice;
+          expect(writeFileStub).to.have.been.calledThrice;
+        });
+    });
+
+    it('sanitizes 403 and preserves 401 errors on explicit GCS_BUCKET_NAME without unnecessary createBucket', () => {
+      process.env.GCS_BUCKET_NAME = 'custom-bucket-name';
+      const personalAccessToken = 'PERSONAL_ACCESS_TOKEN';
+      const writeForbiddenError = createError({
+        error: {
+          code: 403,
+          message: `user@example.com does not have storage.objects.create access in project ${PROJECT_NUMBER}.`,
+        },
+      });
+      const notFoundError = createError({
+        error: {
+          code: 404,
+          message: 'Not Found',
+        },
+      });
+      const createForbiddenError = createError({
+        error: {
+          code: 403,
+          message: `user@example.com does not have storage.buckets.create access to project ${PROJECT_NUMBER}.`,
+        },
+      });
+      const unauthenticatedResponse = {
+        error: {
+          code: 401,
+          message: 'Invalid Credentials',
+        },
+      };
+      const unauthenticatedError = createError(unauthenticatedResponse);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership');
+      stubs.push(verifyBucketOwnershipStub);
+      const createBucketStub = sinon.stub(storage.CloudStorageHandler.prototype, 'createBucket');
+      createBucketStub.onCall(0).rejects(createForbiddenError);
+      createBucketStub.onCall(1).rejects(unauthenticatedError);
+      stubs.push(createBucketStub);
+      const writeFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'writeFile');
+      writeFileStub.onCall(0).rejects(writeForbiddenError);
+      writeFileStub.onCall(1).rejects(notFoundError);
+      writeFileStub.onCall(2).rejects(unauthenticatedError);
+      writeFileStub.onCall(3).rejects(notFoundError);
+      stubs.push(writeFileStub);
+
+      // 1. Non-404 (403) from writeFile -> skips createBucket, sanitizes 403 without PROJECT_NUMBER.
+      return request(authServer.server)
+        .post('/set_admin_config')
+        .send(config)
+        .set({'Authorization': `Bearer ${personalAccessToken}`})
+        .expect('Content-Type', /json/)
+        .expect(403)
+        .then((response) => {
+          expect(JSON.parse(response.text)).to.deep.equal(ERROR_MAP.PERMISSION_DENIED);
+          expect(response.text).to.not.contain(PROJECT_NUMBER);
+          expect(verifyBucketOwnershipStub).to.not.have.been.called;
+          expect(createBucketStub).to.not.have.been.called;
+          expect(writeFileStub).to.have.been.calledOnce;
+
+          // 2. 404 from writeFile -> createBucket 403 -> sanitizes 403 without PROJECT_NUMBER or retry writeFile.
+          return request(authServer.server)
+            .post('/set_admin_config')
+            .send(config)
+            .set({'Authorization': `Bearer ${personalAccessToken}`})
+            .expect('Content-Type', /json/)
+            .expect(403);
+        })
+        .then((response) => {
+          expect(JSON.parse(response.text)).to.deep.equal(ERROR_MAP.PERMISSION_DENIED);
+          expect(response.text).to.not.contain(PROJECT_NUMBER);
+          expect(createBucketStub).to.have.been.calledOnce;
+          expect(writeFileStub).to.have.been.calledTwice;
+
+          // 3. 401 from writeFile -> skips createBucket, preserves unmodified 401 Invalid Credentials.
+          return request(authServer.server)
+            .post('/set_admin_config')
+            .send(config)
+            .set({'Authorization': `Bearer ${personalAccessToken}`})
+            .expect('Content-Type', /json/)
+            .expect(401);
+        })
+        .then((response) => {
+          expect(JSON.parse(response.text)).to.deep.equal(unauthenticatedResponse);
+          expect(createBucketStub).to.have.been.calledOnce;
+          expect(writeFileStub).to.have.been.calledThrice;
+
+          // 4. 404 from writeFile -> createBucket 401 -> preserves unmodified 401 without retrying writeFile.
+          return request(authServer.server)
+            .post('/set_admin_config')
+            .send(config)
+            .set({'Authorization': `Bearer ${personalAccessToken}`})
+            .expect('Content-Type', /json/)
+            .expect(401);
+        })
+        .then((response) => {
+          expect(JSON.parse(response.text)).to.deep.equal(unauthenticatedResponse);
+          expect(createBucketStub).to.have.been.calledTwice;
+          expect(writeFileStub).to.have.callCount(4);
         });
     });
 
@@ -779,15 +963,15 @@ describe('AuthServer', () => {
         },
       };
       const personalAccessToken = 'PERSONAL_ACCESS_TOKEN';
-      const fileName = 'config.json';
       const bucketName = `gcip-iap-bucket-${K_CONFIGURATION}-${PROJECT_NUMBER}`;
       const getProjectNumberStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectNumber')
         .resolves(PROJECT_NUMBER);
       stubs.push(getProjectNumberStub);
-      // Get Storage bucket.
-      const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile')
-        .rejects(expectedError);
-      stubs.push(readFileStub);
+      // Verify Storage bucket ownership.
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership')
+          .rejects(expectedError);
+      stubs.push(verifyBucketOwnershipStub);
       // Create Storage bucket.
       const createBucketStub = sinon.stub(storage.CloudStorageHandler.prototype, 'createBucket');
       stubs.push(createBucketStub);
@@ -812,11 +996,12 @@ describe('AuthServer', () => {
           // Metadata server initialized with expected OAuth scopes.
           expect(metadataServerSpy).to.have.been.calledOnce
             .and.calledWith(AUTH_SERVER_SCOPES);
-          // readFile first called.
-          expect(readFileStub).to.have.been.calledOnce.and.calledWith(bucketName, fileName);
+          // verifyBucketOwnership first called.
+          expect(verifyBucketOwnershipStub).to.have.been.calledOnce
+            .and.calledWith(bucketName, PROJECT_NUMBER);
           // Bucket should not be created.
           expect(createBucketStub).to.not.have.been.called;
-          // writeFile should be not be called.
+          // writeFile should not be called.
           expect(writeFileStub).to.not.have.been.called;
           expect(response.text).to.equal(JSON.stringify(expectedResponse));
         });
@@ -832,15 +1017,15 @@ describe('AuthServer', () => {
       };
       const expectedError = createError(expectedResponse);
       const personalAccessToken = 'PERSONAL_ACCESS_TOKEN';
-      const fileName = 'config.json';
       const bucketName = `gcip-iap-bucket-${K_CONFIGURATION}-${PROJECT_NUMBER}`;
       const getProjectNumberStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectNumber')
         .resolves(PROJECT_NUMBER);
       stubs.push(getProjectNumberStub);
-      // Get Storage bucket.
-      const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile')
-        .rejects(expectedError);
-      stubs.push(readFileStub);
+      // Verify Storage bucket ownership.
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership')
+          .rejects(expectedError);
+      stubs.push(verifyBucketOwnershipStub);
       // Create Storage bucket.
       const createBucketStub = sinon.stub(storage.CloudStorageHandler.prototype, 'createBucket');
       stubs.push(createBucketStub);
@@ -865,11 +1050,12 @@ describe('AuthServer', () => {
           // Metadata server initialized with expected OAuth scopes.
           expect(metadataServerSpy).to.have.been.calledOnce
             .and.calledWith(AUTH_SERVER_SCOPES);
-          // readFile first called.
-          expect(readFileStub).to.have.been.calledOnce.and.calledWith(bucketName, fileName);
+          // verifyBucketOwnership first called.
+          expect(verifyBucketOwnershipStub).to.have.been.calledOnce
+            .and.calledWith(bucketName, PROJECT_NUMBER);
           // Bucket should not be created.
           expect(createBucketStub).to.not.have.been.called;
-          // writeFile should be not be called.
+          // writeFile should not be called.
           expect(writeFileStub).to.not.have.been.called;
           expect(response.text).to.equal(JSON.stringify(expectedResponse));
         });
@@ -885,15 +1071,15 @@ describe('AuthServer', () => {
       };
       const expectedError = createError(expectedResponse);
       const personalAccessToken = 'PERSONAL_ACCESS_TOKEN';
-      const fileName = 'config.json';
       const bucketName = `gcip-iap-bucket-${K_CONFIGURATION}-${PROJECT_NUMBER}`;
       const getProjectNumberStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectNumber')
         .resolves(PROJECT_NUMBER);
       stubs.push(getProjectNumberStub);
-      // Get Storage bucket.
-      const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile')
-        .resolves(config);
-      stubs.push(readFileStub);
+      // Verify Storage bucket ownership.
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership')
+          .resolves();
+      stubs.push(verifyBucketOwnershipStub);
       // Save Storage bucket.
       const writeFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'writeFile')
         .rejects(expectedError);
@@ -916,10 +1102,11 @@ describe('AuthServer', () => {
           // Metadata server initialized with expected OAuth scopes.
           expect(metadataServerSpy).to.have.been.calledOnce
             .and.calledWith(AUTH_SERVER_SCOPES);
-          // readFile first called.
-          expect(readFileStub).to.have.been.calledOnce.and.calledWith(bucketName, fileName);
+          // verifyBucketOwnership first called.
+          expect(verifyBucketOwnershipStub).to.have.been.calledOnce
+            .and.calledWith(bucketName, PROJECT_NUMBER);
           // writeFile should be called.
-          expect(writeFileStub).to.have.been.called.and.calledAfter(readFileStub);
+          expect(writeFileStub).to.have.been.called.and.calledAfter(verifyBucketOwnershipStub);
           expect(response.text).to.equal(JSON.stringify(expectedResponse));
         });
     });
@@ -934,15 +1121,15 @@ describe('AuthServer', () => {
       };
       const expectedError = createError(expectedResponse);
       const personalAccessToken = 'PERSONAL_ACCESS_TOKEN';
-      const fileName = 'config.json';
       const bucketName = `gcip-iap-bucket-${K_CONFIGURATION}-${PROJECT_NUMBER}`;
       const getProjectNumberStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectNumber')
         .resolves(PROJECT_NUMBER);
       stubs.push(getProjectNumberStub);
-      // Get Storage bucket.
-      const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile')
-        .rejects(new Error('Not found'));
-      stubs.push(readFileStub);
+      // Verify Storage bucket ownership.
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership')
+          .rejects(new Error('Not found'));
+      stubs.push(verifyBucketOwnershipStub);
       // Create Storage bucket.
       const createBucketStub = sinon.stub(storage.CloudStorageHandler.prototype, 'createBucket')
         .rejects(expectedError);
@@ -968,13 +1155,659 @@ describe('AuthServer', () => {
           // Metadata server initialized with expected OAuth scopes.
           expect(metadataServerSpy).to.have.been.calledOnce
             .and.calledWith(AUTH_SERVER_SCOPES);
-          // readFile first called.
-          expect(readFileStub).to.have.been.calledOnce.and.calledWith(bucketName, fileName);
+          // verifyBucketOwnership first called.
+          expect(verifyBucketOwnershipStub).to.have.been.calledOnce
+            .and.calledWith(bucketName, PROJECT_NUMBER);
           // create bucket called next.
-          expect(createBucketStub).to.have.been.called.and.calledAfter(readFileStub);
+          expect(createBucketStub).to.have.been.called.and.calledAfter(verifyBucketOwnershipStub);
           // writeFile should not be called.
           expect(writeFileStub).to.not.have.been.called;
           expect(response.text).to.equal(JSON.stringify(expectedResponse));
+        });
+    });
+
+    it('refuses to write or create bucket when derived bucket fails ownership verification via nock', () => {
+      const personalAccessToken = 'PERSONAL_ACCESS_TOKEN';
+      const bucketName = `gcip-iap-bucket-${K_CONFIGURATION}-${PROJECT_NUMBER}`;
+      const attackerProjectNumber = '9999999999';
+      const getProjectNumberStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectNumber')
+        .resolves(PROJECT_NUMBER);
+      stubs.push(getProjectNumberStub);
+      const createBucketStub = sinon.stub(storage.CloudStorageHandler.prototype, 'createBucket');
+      stubs.push(createBucketStub);
+      const writeFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'writeFile');
+      stubs.push(writeFileStub);
+
+      const gcsScope = nock('https://storage.googleapis.com', {
+        reqheaders: {
+          'Authorization': `Bearer ${personalAccessToken}`,
+        },
+      }).get(`/storage/v1/b/${bucketName}?fields=projectNumber`)
+        .reply(200, {
+          projectNumber: attackerProjectNumber,
+        });
+
+      return request(authServer.server)
+        .post('/set_admin_config')
+        .send(config)
+        .set({'Authorization': `Bearer ${personalAccessToken}`})
+        .expect('Content-Type', /json/)
+        .expect(403)
+        .then((response) => {
+          expect(gcsScope.isDone()).to.be.true;
+          expect(createBucketStub).to.not.have.been.called;
+          expect(writeFileStub).to.not.have.been.called;
+          expect(JSON.parse(response.text)).to.deep.equal({
+            error: {
+              code: 403,
+              status: 'PERMISSION_DENIED',
+              message: storage.DEFAULT_ERROR_MESSAGE_BUCKET_OWNERSHIP,
+            },
+          });
+          expect(response.text).to.not.contain(PROJECT_NUMBER);
+          expect(response.text).to.not.contain(attackerProjectNumber);
+        });
+    });
+
+    it('sanitizes 403 errors from GCS without leaking project number and preserves 401 errors', () => {
+      const personalAccessToken = 'PERSONAL_ACCESS_TOKEN';
+      const rawCreateForbiddenError = createError({
+        error: {
+          code: 403,
+          message: `user@example.com does not have storage.buckets.create access to project ${PROJECT_NUMBER}.`,
+        },
+      });
+      const rawBucketsGetForbiddenError = createError({
+        error: {
+          code: 403,
+          message: 'user@example.com does not have storage.buckets.get access to bucket.',
+        },
+      });
+      const rawWriteForbiddenError = createError({
+        error: {
+          code: 403,
+          message: 'user@example.com does not have storage.objects.create access.',
+        },
+      });
+      const unauthenticatedResponse = {
+        error: {
+          code: 401,
+          message: 'Invalid Credentials',
+        },
+      };
+      const unauthenticatedError = createError(unauthenticatedResponse);
+      const getProjectNumberStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectNumber')
+        .resolves(PROJECT_NUMBER);
+      stubs.push(getProjectNumberStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership');
+      verifyBucketOwnershipStub.onCall(0).rejects(rawBucketsGetForbiddenError);
+      verifyBucketOwnershipStub.onCall(1).rejects({
+        statusCode: 404,
+        message: 'The specified bucket does not exist.',
+      });
+      verifyBucketOwnershipStub.onCall(2).resolves();
+      verifyBucketOwnershipStub.onCall(3).rejects(unauthenticatedError);
+      stubs.push(verifyBucketOwnershipStub);
+      const createBucketStub = sinon.stub(storage.CloudStorageHandler.prototype, 'createBucket')
+        .rejects(rawCreateForbiddenError);
+      stubs.push(createBucketStub);
+      const writeFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'writeFile')
+        .rejects(rawWriteForbiddenError);
+      stubs.push(writeFileStub);
+
+      return request(authServer.server)
+        .post('/set_admin_config')
+        .send(config)
+        .set({'Authorization': `Bearer ${personalAccessToken}`})
+        .expect('Content-Type', /json/)
+        .expect(403)
+        .then((response) => {
+          expect(JSON.parse(response.text)).to.deep.equal(ERROR_MAP.PERMISSION_DENIED);
+          expect(createBucketStub).to.not.have.been.called;
+          expect(writeFileStub).to.not.have.been.called;
+          // 404 on verifyBucketOwnership followed by 403 on createBucket must not leak PROJECT_NUMBER.
+          return request(authServer.server)
+            .post('/set_admin_config')
+            .send(config)
+            .set({'Authorization': `Bearer ${personalAccessToken}`})
+            .expect('Content-Type', /json/)
+            .expect(403);
+        })
+        .then((response) => {
+          expect(JSON.parse(response.text)).to.deep.equal(ERROR_MAP.PERMISSION_DENIED);
+          expect(response.text).to.not.contain(PROJECT_NUMBER);
+          expect(createBucketStub).to.have.been.calledOnce;
+          expect(writeFileStub).to.not.have.been.called;
+          // 403 on writeFile is also sanitized.
+          return request(authServer.server)
+            .post('/set_admin_config')
+            .send(config)
+            .set({'Authorization': `Bearer ${personalAccessToken}`})
+            .expect('Content-Type', /json/)
+            .expect(403);
+        })
+        .then((response) => {
+          expect(JSON.parse(response.text)).to.deep.equal(ERROR_MAP.PERMISSION_DENIED);
+          expect(writeFileStub).to.have.been.calledOnce;
+          // 401 Invalid Credentials is preserved so the admin UI prompts to reauthenticate.
+          return request(authServer.server)
+            .post('/set_admin_config')
+            .send(config)
+            .set({'Authorization': `Bearer ${personalAccessToken}`})
+            .expect('Content-Type', /json/)
+            .expect(401);
+        })
+        .then((response) => {
+          expect(JSON.parse(response.text)).to.deep.equal(unauthenticatedResponse);
+        });
+    });
+
+    it('does not classify non-404 HTTP errors containing "not found" as missing bucket', () => {
+      const personalAccessToken = 'PERSONAL_ACCESS_TOKEN';
+      const badRequestResponse = {
+        error: {
+          code: 400,
+          status: 'INVALID_ARGUMENT',
+          message: 'Resource not found in request.',
+        },
+      };
+      const badRequestError = createError(badRequestResponse);
+      const forbiddenWithNotFoundError = createError({
+        error: {
+          code: 403,
+          status: 'PERMISSION_DENIED',
+          message: 'Bucket not found or access denied.',
+        },
+      });
+      const getProjectNumberStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectNumber')
+        .resolves(PROJECT_NUMBER);
+      stubs.push(getProjectNumberStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership');
+      verifyBucketOwnershipStub.onFirstCall().rejects(badRequestError);
+      verifyBucketOwnershipStub.onSecondCall().rejects(forbiddenWithNotFoundError);
+      stubs.push(verifyBucketOwnershipStub);
+      const createBucketStub = sinon.stub(storage.CloudStorageHandler.prototype, 'createBucket');
+      stubs.push(createBucketStub);
+      const writeFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'writeFile');
+      stubs.push(writeFileStub);
+
+      return request(authServer.server)
+        .post('/set_admin_config')
+        .send(config)
+        .set({'Authorization': `Bearer ${personalAccessToken}`})
+        .expect('Content-Type', /json/)
+        .expect(400)
+        .then((response) => {
+          expect(JSON.parse(response.text)).to.deep.equal(badRequestResponse);
+          expect(createBucketStub).to.not.have.been.called;
+          expect(writeFileStub).to.not.have.been.called;
+          return request(authServer.server)
+            .post('/set_admin_config')
+            .send(config)
+            .set({'Authorization': `Bearer ${personalAccessToken}`})
+            .expect('Content-Type', /json/)
+            .expect(403);
+        })
+        .then((response) => {
+          expect(JSON.parse(response.text)).to.deep.equal(ERROR_MAP.PERMISSION_DENIED);
+          expect(createBucketStub).to.not.have.been.called;
+          expect(writeFileStub).to.not.have.been.called;
+        });
+    });
+
+    it('rejects prototype-polluting JSON payloads with 400 without calling GCS', () => {
+      const personalAccessToken = 'PERSONAL_ACCESS_TOKEN';
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership');
+      stubs.push(verifyBucketOwnershipStub);
+      const createBucketStub = sinon.stub(storage.CloudStorageHandler.prototype, 'createBucket');
+      stubs.push(createBucketStub);
+      const writeFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'writeFile');
+      stubs.push(writeFileStub);
+
+      const protoPayload = '{"__proto__":{"polluted":true}}';
+      const nestedProtoPayload = JSON.stringify(config).replace(
+        '"tenants":{',
+        '"tenants":{"__proto__":{"polluted":true},');
+
+      return request(authServer.server)
+        .post('/set_admin_config')
+        .set({
+          'Authorization': `Bearer ${personalAccessToken}`,
+          'Content-Type': 'application/json',
+        })
+        .send(protoPayload)
+        .expect('Content-Type', /json/)
+        .expect(400)
+        .then((response) => {
+          expect(JSON.parse(response.text)).to.deep.equal({
+            error: {
+              code: 400,
+              status: 'INVALID_ARGUMENT',
+              message: 'Invalid key or type "__proto__"',
+            },
+          });
+          expect(({} as any).polluted).to.be.undefined;
+          return request(authServer.server)
+            .post('/set_admin_config')
+            .set({
+              'Authorization': `Bearer ${personalAccessToken}`,
+              'Content-Type': 'application/json',
+            })
+            .send(nestedProtoPayload)
+            .expect('Content-Type', /json/)
+            .expect(400);
+        })
+        .then((response) => {
+          expect(JSON.parse(response.text)).to.deep.equal({
+            error: {
+              code: 400,
+              status: 'INVALID_ARGUMENT',
+              message: `Invalid key or type "${API_KEY}.tenants.__proto__"`,
+            },
+          });
+          expect(({} as any).polluted).to.be.undefined;
+          expect(verifyBucketOwnershipStub).to.not.have.been.called;
+          expect(createBucketStub).to.not.have.been.called;
+          expect(writeFileStub).to.not.have.been.called;
+        })
+        .finally(() => {
+          delete (Object.prototype as any).polluted;
+        });
+    });
+
+    it('re-verifies ownership on derived createBucket 409 conflict and fails closed on mid-flight squat', () => {
+      const personalAccessToken = 'PERSONAL_ACCESS_TOKEN';
+      const fileName = 'config.json';
+      const bucketName = `gcip-iap-bucket-${K_CONFIGURATION}-${PROJECT_NUMBER}`;
+      const notFoundError = createError({
+        error: {
+          code: 404,
+          message: 'The specified bucket does not exist.',
+        },
+      });
+      const conflictError = createError({
+        error: {
+          code: 409,
+          message: 'Your previous request to create the named bucket succeeded and you already own it.',
+        },
+      });
+      const ownershipError = storage.createBucketOwnershipError();
+      const forbiddenError = createError({
+        error: {
+          code: 403,
+          message: `user@example.com does not have storage.buckets.get access in project ${PROJECT_NUMBER}.`,
+        },
+      });
+      const getProjectNumberStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectNumber')
+        .resolves(PROJECT_NUMBER);
+      stubs.push(getProjectNumberStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership');
+      // Request 1: 404 -> createBucket 409 -> re-verify succeeds -> writeFile succeeds.
+      verifyBucketOwnershipStub.onCall(0).rejects(notFoundError);
+      verifyBucketOwnershipStub.onCall(1).resolves();
+      // Request 2: 404 -> createBucket 409 -> re-verify fails with bucket ownership error -> 403, no write.
+      verifyBucketOwnershipStub.onCall(2).rejects(notFoundError);
+      verifyBucketOwnershipStub.onCall(3).rejects(ownershipError);
+      // Request 3: 404 -> createBucket 409 -> re-verify fails with raw 403 -> sanitized 403, no write.
+      verifyBucketOwnershipStub.onCall(4).rejects(notFoundError);
+      verifyBucketOwnershipStub.onCall(5).rejects(forbiddenError);
+      stubs.push(verifyBucketOwnershipStub);
+      const createBucketStub = sinon.stub(storage.CloudStorageHandler.prototype, 'createBucket')
+        .rejects(conflictError);
+      stubs.push(createBucketStub);
+      const writeFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'writeFile')
+        .resolves();
+      stubs.push(writeFileStub);
+
+      return request(authServer.server)
+        .post('/set_admin_config')
+        .send(config)
+        .set({'Authorization': `Bearer ${personalAccessToken}`})
+        .expect('Content-Type', /json/)
+        .expect(200)
+        .then((response) => {
+          expect(JSON.parse(response.text)).to.deep.equal({
+            status: 200,
+            message: 'Changes successfully saved.',
+          });
+          expect(verifyBucketOwnershipStub).to.have.been.calledTwice;
+          expect(verifyBucketOwnershipStub.firstCall).to.have.been.calledWith(bucketName, PROJECT_NUMBER);
+          expect(verifyBucketOwnershipStub.secondCall).to.have.been.calledWith(bucketName, PROJECT_NUMBER);
+          expect(createBucketStub).to.have.been.calledOnce;
+          expect(createBucketStub.firstCall).to.have.been.calledAfter(verifyBucketOwnershipStub.firstCall);
+          expect(verifyBucketOwnershipStub.secondCall).to.have.been.calledAfter(createBucketStub.firstCall);
+          expect(writeFileStub).to.have.been.calledOnce
+            .and.calledWith(bucketName, fileName, config);
+          expect(writeFileStub.firstCall).to.have.been.calledAfter(verifyBucketOwnershipStub.secondCall);
+
+          // Mid-flight squat: re-verify rejects with bucket ownership error -> fail closed with 403.
+          return request(authServer.server)
+            .post('/set_admin_config')
+            .send(config)
+            .set({'Authorization': `Bearer ${personalAccessToken}`})
+            .expect('Content-Type', /json/)
+            .expect(403);
+        })
+        .then((response) => {
+          expect(JSON.parse(response.text)).to.deep.equal({
+            error: {
+              code: 403,
+              status: 'PERMISSION_DENIED',
+              message: storage.DEFAULT_ERROR_MESSAGE_BUCKET_OWNERSHIP,
+            },
+          });
+          expect(response.text).to.not.contain(PROJECT_NUMBER);
+          expect(writeFileStub).to.have.been.calledOnce;
+
+          // Re-verify returns raw 403 -> sanitized 403 without PROJECT_NUMBER.
+          return request(authServer.server)
+            .post('/set_admin_config')
+            .send(config)
+            .set({'Authorization': `Bearer ${personalAccessToken}`})
+            .expect('Content-Type', /json/)
+            .expect(403);
+        })
+        .then((response) => {
+          expect(JSON.parse(response.text)).to.deep.equal(ERROR_MAP.PERMISSION_DENIED);
+          expect(response.text).to.not.contain(PROJECT_NUMBER);
+          expect(writeFileStub).to.have.been.calledOnce;
+        });
+    });
+
+    it('sanitizes derived createBucket 400 errors that echo derived bucket name or project number', () => {
+      process.env.K_CONFIGURATION = 'my-google-service';
+      const personalAccessToken = 'PERSONAL_ACCESS_TOKEN';
+      const bucketName = `gcip-iap-bucket-${process.env.K_CONFIGURATION}-${PROJECT_NUMBER}`;
+      const longKConfig = 'google-' + 'a'.repeat(50);
+      const truncatedBucketName = `gcip-iap-bucket-${longKConfig}-${PROJECT_NUMBER}`
+        .substr(0, MAX_BUCKET_STRING_LENGTH);
+      expect(truncatedBucketName).to.not.contain(PROJECT_NUMBER);
+      const restrictedBucketError = createError({
+        error: {
+          code: 400,
+          status: 'INVALID_ARGUMENT',
+          message: `Invalid bucket name: '${bucketName}'. Bucket names containing "google" are restricted.`,
+        },
+      });
+      const nestedProjectNumberError = createError({
+        error: {
+          code: 400,
+          status: 'INVALID_ARGUMENT',
+          message: 'Invalid argument',
+          errors: [{
+            message: `Invalid bucket creation request for project ${PROJECT_NUMBER}.`,
+          }],
+        },
+      } as any);
+      const truncatedBucketOnlyError = createError({
+        error: {
+          code: 400,
+          status: 'INVALID_ARGUMENT',
+          message: `Invalid bucket name: '${truncatedBucketName}'.`,
+        },
+      });
+      const expectedSanitizedResponse = {
+        error: {
+          code: 400,
+          status: 'INVALID_ARGUMENT',
+          message: DEFAULT_ERROR_MESSAGE_CREATE_DERIVED_BUCKET,
+        },
+      };
+      const getProjectNumberStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectNumber')
+        .resolves(PROJECT_NUMBER);
+      stubs.push(getProjectNumberStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership')
+          .rejects(createError({
+            error: {
+              code: 404,
+              message: 'The specified bucket does not exist.',
+            },
+          }));
+      stubs.push(verifyBucketOwnershipStub);
+      const createBucketStub = sinon.stub(storage.CloudStorageHandler.prototype, 'createBucket');
+      createBucketStub.onCall(0).rejects(restrictedBucketError);
+      createBucketStub.onCall(1).rejects(nestedProjectNumberError);
+      createBucketStub.onCall(2).rejects(truncatedBucketOnlyError);
+      stubs.push(createBucketStub);
+      const writeFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'writeFile');
+      stubs.push(writeFileStub);
+
+      // 1. Top-level error.message echoes derived bucket name.
+      return request(authServer.server)
+        .post('/set_admin_config')
+        .send(config)
+        .set({'Authorization': `Bearer ${personalAccessToken}`})
+        .expect('Content-Type', /json/)
+        .expect(400)
+        .then((response) => {
+          expect(JSON.parse(response.text)).to.deep.equal(expectedSanitizedResponse);
+          expect(response.text).to.not.contain(PROJECT_NUMBER);
+          expect(response.text).to.not.contain(bucketName);
+          expect(writeFileStub).to.not.have.been.called;
+
+          // 2. Generic top-level error.message, with PROJECT_NUMBER nested only inside rawResponse.
+          return request(authServer.server)
+            .post('/set_admin_config')
+            .send(config)
+            .set({'Authorization': `Bearer ${personalAccessToken}`})
+            .expect('Content-Type', /json/)
+            .expect(400);
+        })
+        .then((response) => {
+          expect(JSON.parse(response.text)).to.deep.equal(expectedSanitizedResponse);
+          expect(response.text).to.not.contain(PROJECT_NUMBER);
+          expect(writeFileStub).to.not.have.been.called;
+
+          // 3. Long K_CONFIGURATION producing a 63-char truncated bucket name without PROJECT_NUMBER.
+          authServer.stop();
+          app = express();
+          process.env.K_CONFIGURATION = longKConfig;
+          authServer = new AuthServer(app);
+          return authServer.start();
+        })
+        .then(() => {
+          return request(authServer.server)
+            .post('/set_admin_config')
+            .send(config)
+            .set({'Authorization': `Bearer ${personalAccessToken}`})
+            .expect('Content-Type', /json/)
+            .expect(400);
+        })
+        .then((response) => {
+          expect(JSON.parse(response.text)).to.deep.equal(expectedSanitizedResponse);
+          expect(response.text).to.not.contain(truncatedBucketName);
+          expect(response.text).to.not.contain(PROJECT_NUMBER);
+          expect(writeFileStub).to.not.have.been.called;
+        });
+    });
+
+    it('sanitizes plain-text 400 error from derived createBucket via nock without leaking bucket name', () => {
+      process.env.K_CONFIGURATION = 'my-google-service';
+      const personalAccessToken = 'PERSONAL_ACCESS_TOKEN';
+      const bucketName = `gcip-iap-bucket-${process.env.K_CONFIGURATION}-${PROJECT_NUMBER}`;
+      const getProjectNumberStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectNumber')
+        .resolves(PROJECT_NUMBER);
+      stubs.push(getProjectNumberStub);
+      const getProjectIdStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectId')
+        .resolves(PROJECT_ID);
+      stubs.push(getProjectIdStub);
+      const getZoneStub = sinon.stub(metadata.MetadataServer.prototype, 'getZone')
+        .resolves('us-central1');
+      stubs.push(getZoneStub);
+      const writeFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'writeFile');
+      stubs.push(writeFileStub);
+
+      const gcsMetadataScope = nock('https://storage.googleapis.com', {
+        reqheaders: {
+          'Authorization': `Bearer ${personalAccessToken}`,
+        },
+      }).get(`/storage/v1/b/${bucketName}?fields=projectNumber`)
+        .reply(404, {
+          error: {
+            code: 404,
+            message: 'The specified bucket does not exist.',
+          },
+        });
+      // Plain-text 400 (non-JSON body -> cloudCompliant: false, rawResponse: string, statusCode: 400).
+      const gcsCreateScope = nock('https://storage.googleapis.com', {
+        reqheaders: {
+          'Authorization': `Bearer ${personalAccessToken}`,
+        },
+      }).post(`/storage/v1/b?project=${PROJECT_ID}`, {
+        name: bucketName,
+        location: 'US-CENTRAL1',
+        storageClass: 'STANDARD',
+      }).reply(
+        400,
+        `Invalid bucket name: '${bucketName}'. Bucket names containing "google" are restricted.`);
+
+      return request(authServer.server)
+        .post('/set_admin_config')
+        .send(config)
+        .set({'Authorization': `Bearer ${personalAccessToken}`})
+        .expect('Content-Type', /json/)
+        .expect(400)
+        .then((response) => {
+          expect(gcsMetadataScope.isDone()).to.be.true;
+          expect(gcsCreateScope.isDone()).to.be.true;
+          expect(writeFileStub).to.not.have.been.called;
+          expect(JSON.parse(response.text)).to.deep.equal({
+            error: {
+              code: 400,
+              status: 'INVALID_ARGUMENT',
+              message: DEFAULT_ERROR_MESSAGE_CREATE_DERIVED_BUCKET,
+            },
+          });
+          expect(response.text).to.not.contain(PROJECT_NUMBER);
+          expect(response.text).to.not.contain(bucketName);
+        });
+    });
+
+    it('sanitizes derived verifyBucketOwnership 400 errors echoing bucket name or truncated prefix', () => {
+      process.env.K_CONFIGURATION = 'Legacy_Upper';
+      const personalAccessToken = 'PERSONAL_ACCESS_TOKEN';
+      const bucketName = `gcip-iap-bucket-${process.env.K_CONFIGURATION}-${PROJECT_NUMBER}`;
+      const invalidNameError = createError({
+        error: {
+          code: 400,
+          status: 'INVALID_ARGUMENT',
+          message: `Invalid bucket name: '${bucketName}'`,
+        },
+      });
+      const multibyteTruncatedPrefixError = createError({
+        error: {
+          code: 400,
+          status: 'INVALID_ARGUMENT',
+          message: `Invalid bucket name: 'gcip-iap-bucket-日本語-${PROJECT_NUMBER.substr(0, 4)}...'`,
+        },
+      });
+      const expectedSanitizedResponse = {
+        error: {
+          code: 400,
+          status: 'INVALID_ARGUMENT',
+          message: DEFAULT_ERROR_MESSAGE_ACCESS_DERIVED_BUCKET,
+        },
+      };
+      const getProjectNumberStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectNumber')
+        .resolves(PROJECT_NUMBER);
+      stubs.push(getProjectNumberStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership');
+      verifyBucketOwnershipStub.onCall(0).rejects(invalidNameError);
+      verifyBucketOwnershipStub.onCall(1).rejects(multibyteTruncatedPrefixError);
+      stubs.push(verifyBucketOwnershipStub);
+      const createBucketStub = sinon.stub(storage.CloudStorageHandler.prototype, 'createBucket');
+      stubs.push(createBucketStub);
+      const writeFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'writeFile');
+      stubs.push(writeFileStub);
+
+      return request(authServer.server)
+        .post('/set_admin_config')
+        .send(config)
+        .set({'Authorization': `Bearer ${personalAccessToken}`})
+        .expect('Content-Type', /json/)
+        .expect(400)
+        .then((response) => {
+          expect(JSON.parse(response.text)).to.deep.equal(expectedSanitizedResponse);
+          expect(response.text).to.not.contain(PROJECT_NUMBER);
+          expect(response.text).to.not.contain(bucketName);
+          expect(createBucketStub).to.not.have.been.called;
+          expect(writeFileStub).to.not.have.been.called;
+
+          // Truncated multibyte error prefix matching DERIVED_BUCKET_PREFIX is also sanitized.
+          return request(authServer.server)
+            .post('/set_admin_config')
+            .send(config)
+            .set({'Authorization': `Bearer ${personalAccessToken}`})
+            .expect('Content-Type', /json/)
+            .expect(400);
+        })
+        .then((response) => {
+          expect(JSON.parse(response.text)).to.deep.equal(expectedSanitizedResponse);
+          expect(response.text).to.not.contain('gcip-iap-bucket-');
+          expect(response.text).to.not.contain(PROJECT_NUMBER.substr(0, 4));
+          expect(createBucketStub).to.not.have.been.called;
+          expect(writeFileStub).to.not.have.been.called;
+        });
+    });
+
+    it('preserves 401 Invalid Credentials errors from createBucket and writeFile', () => {
+      const personalAccessToken = 'PERSONAL_ACCESS_TOKEN';
+      const unauthenticatedResponse = {
+        error: {
+          code: 401,
+          message: 'Invalid Credentials',
+        },
+      };
+      const unauthenticatedError = createError(unauthenticatedResponse);
+      const getProjectNumberStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectNumber')
+        .resolves(PROJECT_NUMBER);
+      stubs.push(getProjectNumberStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership');
+      verifyBucketOwnershipStub.onCall(0).rejects(createError({
+        error: {
+          code: 404,
+          message: 'The specified bucket does not exist.',
+        },
+      }));
+      verifyBucketOwnershipStub.onCall(1).resolves();
+      stubs.push(verifyBucketOwnershipStub);
+      const createBucketStub = sinon.stub(storage.CloudStorageHandler.prototype, 'createBucket')
+        .rejects(unauthenticatedError);
+      stubs.push(createBucketStub);
+      const writeFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'writeFile')
+        .rejects(unauthenticatedError);
+      stubs.push(writeFileStub);
+
+      // 401 from createBucket passes through unmodified.
+      return request(authServer.server)
+        .post('/set_admin_config')
+        .send(config)
+        .set({'Authorization': `Bearer ${personalAccessToken}`})
+        .expect('Content-Type', /json/)
+        .expect(401)
+        .then((response) => {
+          expect(JSON.parse(response.text)).to.deep.equal(unauthenticatedResponse);
+          expect(createBucketStub).to.have.been.calledOnce;
+          expect(writeFileStub).to.not.have.been.called;
+
+          // 401 from writeFile passes through unmodified.
+          return request(authServer.server)
+            .post('/set_admin_config')
+            .send(config)
+            .set({'Authorization': `Bearer ${personalAccessToken}`})
+            .expect('Content-Type', /json/)
+            .expect(401);
+        })
+        .then((response) => {
+          expect(JSON.parse(response.text)).to.deep.equal(unauthenticatedResponse);
+          expect(writeFileStub).to.have.been.calledOnce;
         });
     });
   });
@@ -1068,6 +1901,10 @@ describe('AuthServer', () => {
       const getProjectIdStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectId')
         .resolves(PROJECT_ID);
       stubs.push(getProjectIdStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership')
+          .resolves();
+      stubs.push(verifyBucketOwnershipStub);
       const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile')
         .resolves(expectedUiConfig);
       stubs.push(readFileStub);
@@ -1088,8 +1925,12 @@ describe('AuthServer', () => {
           // Metadata server initialized with expected OAuth scopes.
           expect(metadataServerSpy).to.have.been.calledOnce
             .and.calledWith(AUTH_SERVER_SCOPES);
+          // verifyBucketOwnership called before readFile for derived bucket.
+          expect(verifyBucketOwnershipStub).to.have.been.calledOnce
+            .and.calledWith(bucketName, PROJECT_NUMBER);
           // readFile called.
-          expect(readFileStub).to.have.been.calledOnce.and.calledWith(bucketName, fileName);
+          expect(readFileStub).to.have.been.calledOnce.and.calledWith(bucketName, fileName)
+            .and.calledAfter(verifyBucketOwnershipStub);
           expect(response.text).to.equal(JSON.stringify(expectedUiConfig));
         });
     });
@@ -1104,6 +1945,9 @@ describe('AuthServer', () => {
       const getProjectIdStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectId')
         .resolves(PROJECT_ID);
       stubs.push(getProjectIdStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership');
+      stubs.push(verifyBucketOwnershipStub);
       const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile')
         .resolves(expectedUiConfig);
       stubs.push(readFileStub);
@@ -1124,6 +1968,8 @@ describe('AuthServer', () => {
           // Metadata server initialized with expected OAuth scopes.
           expect(metadataServerSpy).to.have.been.calledOnce
             .and.calledWith(AUTH_SERVER_SCOPES);
+          // Explicit GCS_BUCKET_NAME skips derived-bucket ownership check.
+          expect(verifyBucketOwnershipStub).to.not.have.been.called;
           // readFile called.
           expect(readFileStub).to.have.been.calledOnce.and.calledWith(bucketName, fileName);
           expect(response.text).to.equal(JSON.stringify(expectedUiConfig));
@@ -1139,6 +1985,10 @@ describe('AuthServer', () => {
       const getProjectIdStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectId')
         .resolves(PROJECT_ID);
       stubs.push(getProjectIdStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership')
+          .resolves();
+      stubs.push(verifyBucketOwnershipStub);
       const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile')
         .rejects(new Error('Not found'));
       stubs.push(readFileStub);
@@ -1176,8 +2026,12 @@ describe('AuthServer', () => {
           expect(iapSettingsHandlerSpy).to.have.been.calledOnce;
           expect(iapSettingsHandlerSpy.getCall(0).args[1].getAccessToken())
             .to.eventually.equal(METADATA_ACCESS_TOKEN);
+          // verifyBucketOwnership called before readFile.
+          expect(verifyBucketOwnershipStub).to.have.been.calledOnce
+            .and.calledWith(bucketName, PROJECT_NUMBER);
           // readFile called.
-          expect(readFileStub).to.have.been.calledOnce.and.calledWith(bucketName, fileName);
+          expect(readFileStub).to.have.been.calledOnce.and.calledWith(bucketName, fileName)
+            .and.calledAfter(verifyBucketOwnershipStub);
           // getGcipConfig called next.
           expect(getGcipConfigStub).to.have.been.calledTwice.and.calledAfter(readFileStub);
           // listIapSettings called next.
@@ -1194,6 +2048,7 @@ describe('AuthServer', () => {
             .expect(200);
         })
         .then((response) => {
+          expect(verifyBucketOwnershipStub).to.have.been.calledTwice;
           expect(readFileStub).to.have.been.calledTwice;
           // No additional calls to build default config.
           expect(getGcipConfigStub).to.have.been.calledTwice;
@@ -1212,6 +2067,10 @@ describe('AuthServer', () => {
       const getProjectIdStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectId')
         .resolves(PROJECT_ID);
       stubs.push(getProjectIdStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership')
+          .resolves();
+      stubs.push(verifyBucketOwnershipStub);
       const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile')
         .rejects(new Error('Not found'));
       stubs.push(readFileStub);
@@ -1257,6 +2116,10 @@ describe('AuthServer', () => {
       const getProjectIdStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectId')
         .resolves(PROJECT_ID);
       stubs.push(getProjectIdStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership')
+          .resolves();
+      stubs.push(verifyBucketOwnershipStub);
       const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile')
         .rejects(new Error('Not found'));
       stubs.push(readFileStub);
@@ -1298,6 +2161,10 @@ describe('AuthServer', () => {
       const getProjectIdStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectId')
         .resolves(PROJECT_ID);
       stubs.push(getProjectIdStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership')
+          .resolves();
+      stubs.push(verifyBucketOwnershipStub);
       const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile')
         .rejects(new Error('Not found'));
       stubs.push(readFileStub);
@@ -1359,6 +2226,10 @@ describe('AuthServer', () => {
       const getProjectIdStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectId')
         .resolves(PROJECT_ID);
       stubs.push(getProjectIdStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership')
+          .resolves();
+      stubs.push(verifyBucketOwnershipStub);
       const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile')
         .rejects(new Error('Not found'));
       stubs.push(readFileStub);
@@ -1414,6 +2285,10 @@ describe('AuthServer', () => {
       const getProjectIdStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectId')
         .resolves(PROJECT_ID);
       stubs.push(getProjectIdStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership')
+          .resolves();
+      stubs.push(verifyBucketOwnershipStub);
       const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile')
         .rejects(new Error('Not found'));
       stubs.push(readFileStub);
@@ -1494,6 +2369,10 @@ describe('AuthServer', () => {
       const getProjectIdStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectId')
         .resolves(PROJECT_ID);
       stubs.push(getProjectIdStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership')
+          .resolves();
+      stubs.push(verifyBucketOwnershipStub);
       const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile')
         .rejects(new Error('Not found'));
       stubs.push(readFileStub);
@@ -1733,6 +2612,10 @@ describe('AuthServer', () => {
       const getProjectIdStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectId')
         .resolves(PROJECT_ID);
       stubs.push(getProjectIdStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership')
+          .resolves();
+      stubs.push(verifyBucketOwnershipStub);
       const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile')
         .rejects(new Error('Not found'));
       stubs.push(readFileStub);
@@ -1801,6 +2684,10 @@ describe('AuthServer', () => {
       const getProjectIdStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectId')
         .resolves(PROJECT_ID);
       stubs.push(getProjectIdStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership')
+          .resolves();
+      stubs.push(verifyBucketOwnershipStub);
       const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile')
         .rejects(new Error('Not found'));
       stubs.push(readFileStub);
@@ -1888,6 +2775,10 @@ describe('AuthServer', () => {
       const getProjectIdStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectId')
         .resolves(PROJECT_ID);
       stubs.push(getProjectIdStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership')
+          .resolves();
+      stubs.push(verifyBucketOwnershipStub);
       let resolveIapSettings: (value: iap.IapSettings[]) => void;
       const deferredIapSettings = new Promise<iap.IapSettings[]>((resolve) => {
         resolveIapSettings = resolve;
@@ -1950,6 +2841,10 @@ describe('AuthServer', () => {
       const getProjectIdStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectId')
         .resolves(PROJECT_ID);
       stubs.push(getProjectIdStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership')
+          .resolves();
+      stubs.push(verifyBucketOwnershipStub);
       const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile')
         .rejects(new Error('Not found'));
       stubs.push(readFileStub);
@@ -2040,6 +2935,10 @@ describe('AuthServer', () => {
       const getProjectIdStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectId')
         .resolves(PROJECT_ID);
       stubs.push(getProjectIdStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership')
+          .resolves();
+      stubs.push(verifyBucketOwnershipStub);
       const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile')
         .rejects(new Error('Not found'));
       stubs.push(readFileStub);
@@ -2095,6 +2994,384 @@ describe('AuthServer', () => {
         })
         .then((response) => {
           expect(JSON.parse(response.text)).to.deep.equal(expectedValidConfig);
+        });
+    });
+
+    it('refuses to read config from squatted derived GCS bucket and falls back to default config via nock', () => {
+      const bucketName = `gcip-iap-bucket-${K_CONFIGURATION}-${PROJECT_NUMBER}`;
+      const attackerProjectNumber = '9999999999';
+      const getProjectNumberStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectNumber')
+        .resolves(PROJECT_NUMBER);
+      stubs.push(getProjectNumberStub);
+      const getProjectIdStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectId')
+        .resolves(PROJECT_ID);
+      stubs.push(getProjectIdStub);
+      const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile');
+      stubs.push(readFileStub);
+      const consoleWarnStub = sinon.stub(console, 'warn');
+      stubs.push(consoleWarnStub);
+      const getTenantUiConfigStub = sinon.stub(gcip.GcipHandler.prototype, 'getTenantUiConfig');
+      getTenantUiConfigStub.withArgs(`_${PROJECT_NUMBER}`).resolves(tenantUiConfigMap._);
+      getTenantUiConfigStub.withArgs('tenantId1').resolves(tenantUiConfigMap.tenantId1);
+      getTenantUiConfigStub.withArgs('tenantId2').resolves(tenantUiConfigMap.tenantId2);
+      stubs.push(getTenantUiConfigStub);
+      const listIapSettingsStub = sinon.stub(iap.IapSettingsHandler.prototype, 'listIapSettings')
+        .resolves(iapSettings);
+      stubs.push(listIapSettingsStub);
+
+      const gcsScope = nock('https://storage.googleapis.com', {
+        reqheaders: {
+          'Authorization': `Bearer ${METADATA_ACCESS_TOKEN}`,
+        },
+      }).get(`/storage/v1/b/${bucketName}?fields=projectNumber`)
+        .reply(200, {
+          projectNumber: attackerProjectNumber,
+        });
+
+      return request(authServer.server)
+        .get('/config')
+        .set('Host', HOST_NAME)
+        .expect('Content-Type', /json/)
+        .expect(200)
+        .then((response) => {
+          expect(gcsScope.isDone()).to.be.true;
+          expect(readFileStub).to.not.have.been.called;
+          expect(consoleWarnStub).to.have.been.calledOnce;
+          const warnPayload = JSON.parse(consoleWarnStub.firstCall.args[0]);
+          expect(warnPayload.severity).to.equal('WARNING');
+          expect(warnPayload.message).to.contain('project ownership verification');
+          expect(JSON.parse(response.text)).to.deep.equal(expectedUiConfigWithHostNameAuthDomain);
+        });
+    });
+
+    it('logs actionable warning and falls back to default config when ownership check returns 403 via nock', () => {
+      const bucketName = `gcip-iap-bucket-${K_CONFIGURATION}-${PROJECT_NUMBER}`;
+      const getProjectNumberStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectNumber')
+        .resolves(PROJECT_NUMBER);
+      stubs.push(getProjectNumberStub);
+      const getProjectIdStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectId')
+        .resolves(PROJECT_ID);
+      stubs.push(getProjectIdStub);
+      const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile');
+      stubs.push(readFileStub);
+      const consoleWarnStub = sinon.stub(console, 'warn');
+      stubs.push(consoleWarnStub);
+      const getTenantUiConfigStub = sinon.stub(gcip.GcipHandler.prototype, 'getTenantUiConfig');
+      getTenantUiConfigStub.withArgs(`_${PROJECT_NUMBER}`).resolves(tenantUiConfigMap._);
+      getTenantUiConfigStub.withArgs('tenantId1').resolves(tenantUiConfigMap.tenantId1);
+      getTenantUiConfigStub.withArgs('tenantId2').resolves(tenantUiConfigMap.tenantId2);
+      stubs.push(getTenantUiConfigStub);
+      const listIapSettingsStub = sinon.stub(iap.IapSettingsHandler.prototype, 'listIapSettings')
+        .resolves(iapSettings);
+      stubs.push(listIapSettingsStub);
+
+      const gcsScope = nock('https://storage.googleapis.com', {
+        reqheaders: {
+          'Authorization': `Bearer ${METADATA_ACCESS_TOKEN}`,
+        },
+      }).get(`/storage/v1/b/${bucketName}?fields=projectNumber`)
+        .reply(403, {
+          error: {
+            code: 403,
+            message: 'Caller does not have storage.buckets.get access.',
+          },
+        });
+
+      return request(authServer.server)
+        .get('/config')
+        .set('Host', HOST_NAME)
+        .expect('Content-Type', /json/)
+        .expect(200)
+        .then((response) => {
+          expect(gcsScope.isDone()).to.be.true;
+          expect(readFileStub).to.not.have.been.called;
+          expect(consoleWarnStub).to.have.been.calledOnce;
+          const warnPayload = JSON.parse(consoleWarnStub.firstCall.args[0]);
+          expect(warnPayload.severity).to.equal('WARNING');
+          expect(warnPayload.message).to.contain('storage.buckets.get');
+          expect(warnPayload.message).to.contain('another project');
+          expect(JSON.parse(response.text)).to.deep.equal(expectedUiConfigWithHostNameAuthDomain);
+        });
+    });
+
+    it('falls back quietly without warning when derived bucket does not exist (404) via nock', () => {
+      const bucketName = `gcip-iap-bucket-${K_CONFIGURATION}-${PROJECT_NUMBER}`;
+      const getProjectNumberStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectNumber')
+        .resolves(PROJECT_NUMBER);
+      stubs.push(getProjectNumberStub);
+      const getProjectIdStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectId')
+        .resolves(PROJECT_ID);
+      stubs.push(getProjectIdStub);
+      const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile');
+      stubs.push(readFileStub);
+      const consoleWarnStub = sinon.stub(console, 'warn');
+      stubs.push(consoleWarnStub);
+      const getTenantUiConfigStub = sinon.stub(gcip.GcipHandler.prototype, 'getTenantUiConfig');
+      getTenantUiConfigStub.withArgs(`_${PROJECT_NUMBER}`).resolves(tenantUiConfigMap._);
+      getTenantUiConfigStub.withArgs('tenantId1').resolves(tenantUiConfigMap.tenantId1);
+      getTenantUiConfigStub.withArgs('tenantId2').resolves(tenantUiConfigMap.tenantId2);
+      stubs.push(getTenantUiConfigStub);
+      const listIapSettingsStub = sinon.stub(iap.IapSettingsHandler.prototype, 'listIapSettings')
+        .resolves(iapSettings);
+      stubs.push(listIapSettingsStub);
+
+      const gcsScope = nock('https://storage.googleapis.com', {
+        reqheaders: {
+          'Authorization': `Bearer ${METADATA_ACCESS_TOKEN}`,
+        },
+      }).get(`/storage/v1/b/${bucketName}?fields=projectNumber`)
+        .reply(404, {
+          error: {
+            code: 404,
+            message: 'The specified bucket does not exist.',
+          },
+        });
+
+      return request(authServer.server)
+        .get('/config')
+        .set('Host', HOST_NAME)
+        .expect('Content-Type', /json/)
+        .expect(200)
+        .then((response) => {
+          expect(gcsScope.isDone()).to.be.true;
+          expect(readFileStub).to.not.have.been.called;
+          expect(consoleWarnStub).to.not.have.been.called;
+          expect(JSON.parse(response.text)).to.deep.equal(expectedUiConfigWithHostNameAuthDomain);
+        });
+    });
+
+    it('suppresses ownership 403 warning when readFile 403s after ownership verification or with GCS_BUCKET_NAME',
+        () => {
+      const forbiddenError = createError({
+        error: {
+          code: 403,
+          message: 'Caller does not have storage.objects.get access.',
+        },
+      });
+      const getProjectNumberStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectNumber')
+        .resolves(PROJECT_NUMBER);
+      stubs.push(getProjectNumberStub);
+      const getProjectIdStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectId')
+        .resolves(PROJECT_ID);
+      stubs.push(getProjectIdStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership')
+          .resolves();
+      stubs.push(verifyBucketOwnershipStub);
+      const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile')
+        .rejects(forbiddenError);
+      stubs.push(readFileStub);
+      const consoleWarnStub = sinon.stub(console, 'warn');
+      stubs.push(consoleWarnStub);
+      const getTenantUiConfigStub = sinon.stub(gcip.GcipHandler.prototype, 'getTenantUiConfig');
+      getTenantUiConfigStub.withArgs(`_${PROJECT_NUMBER}`).resolves(tenantUiConfigMap._);
+      getTenantUiConfigStub.withArgs('tenantId1').resolves(tenantUiConfigMap.tenantId1);
+      getTenantUiConfigStub.withArgs('tenantId2').resolves(tenantUiConfigMap.tenantId2);
+      stubs.push(getTenantUiConfigStub);
+      const listIapSettingsStub = sinon.stub(iap.IapSettingsHandler.prototype, 'listIapSettings')
+        .resolves(iapSettings);
+      stubs.push(listIapSettingsStub);
+
+      // Derived bucket: verifyBucketOwnership succeeds, then readFile returns 403 -> no ownership warning.
+      return request(authServer.server)
+        .get('/config')
+        .set('Host', HOST_NAME)
+        .expect('Content-Type', /json/)
+        .expect(200)
+        .then((response) => {
+          expect(verifyBucketOwnershipStub).to.have.been.calledOnce;
+          expect(readFileStub).to.have.been.calledOnce;
+          expect(consoleWarnStub).to.not.have.been.called;
+          expect(JSON.parse(response.text)).to.deep.equal(expectedUiConfigWithHostNameAuthDomain);
+
+          // Explicit GCS_BUCKET_NAME: readFile returns 403 -> skips ownership check and logs no warning.
+          authServer.stop();
+          app = express();
+          process.env.GCS_BUCKET_NAME = 'custom-bucket-name';
+          authServer = new AuthServer(app);
+          return authServer.start();
+        })
+        .then(() => {
+          return request(authServer.server)
+            .get('/config')
+            .set('Host', HOST_NAME)
+            .expect('Content-Type', /json/)
+            .expect(200);
+        })
+        .then((response) => {
+          expect(verifyBucketOwnershipStub).to.have.been.calledOnce;
+          expect(readFileStub).to.have.been.calledTwice;
+          expect(consoleWarnStub).to.not.have.been.called;
+          expect(JSON.parse(response.text)).to.deep.equal(expectedUiConfigWithHostNameAuthDomain);
+        });
+    });
+
+    it('throttles repeated derived-bucket ownership warnings per reason on an AuthServer instance', () => {
+      const forbiddenError = createError({
+        error: {
+          code: 403,
+          message: 'Caller does not have storage.buckets.get access.',
+        },
+      });
+      const requesterPaysError = createError({
+        error: {
+          code: 400,
+          message: 'Bucket is a requester pays bucket but no user project provided.',
+        },
+      });
+      const ownershipError = storage.createBucketOwnershipError();
+      const getProjectNumberStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectNumber')
+        .resolves(PROJECT_NUMBER);
+      stubs.push(getProjectNumberStub);
+      const getProjectIdStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectId')
+        .resolves(PROJECT_ID);
+      stubs.push(getProjectIdStub);
+      const dateNowStub = sinon.stub(Date, 'now').returns(1000000);
+      stubs.push(dateNowStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership');
+      verifyBucketOwnershipStub.onCall(0).rejects(ownershipError);
+      verifyBucketOwnershipStub.onCall(1).rejects(ownershipError);
+      verifyBucketOwnershipStub.onCall(2).rejects(forbiddenError);
+      verifyBucketOwnershipStub.onCall(3).rejects(forbiddenError);
+      verifyBucketOwnershipStub.onCall(4).rejects(requesterPaysError);
+      verifyBucketOwnershipStub.onCall(5).rejects(requesterPaysError);
+      verifyBucketOwnershipStub.onCall(6).rejects(ownershipError);
+      verifyBucketOwnershipStub.onCall(7).rejects(ownershipError);
+      verifyBucketOwnershipStub.onCall(8).rejects(ownershipError);
+      stubs.push(verifyBucketOwnershipStub);
+      const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile');
+      stubs.push(readFileStub);
+      const consoleWarnStub = sinon.stub(console, 'warn');
+      stubs.push(consoleWarnStub);
+      const getTenantUiConfigStub = sinon.stub(gcip.GcipHandler.prototype, 'getTenantUiConfig');
+      getTenantUiConfigStub.withArgs(`_${PROJECT_NUMBER}`).resolves(tenantUiConfigMap._);
+      getTenantUiConfigStub.withArgs('tenantId1').resolves(tenantUiConfigMap.tenantId1);
+      getTenantUiConfigStub.withArgs('tenantId2').resolves(tenantUiConfigMap.tenantId2);
+      stubs.push(getTenantUiConfigStub);
+      const listIapSettingsStub = sinon.stub(iap.IapSettingsHandler.prototype, 'listIapSettings')
+        .resolves(iapSettings);
+      stubs.push(listIapSettingsStub);
+
+      // Call 1 (t=1000000): ownership mismatch -> logged (count 1).
+      return request(authServer.server)
+        .get('/config')
+        .set('Host', HOST_NAME)
+        .expect(200)
+        .then(() => {
+          expect(consoleWarnStub).to.have.callCount(1);
+          // Call 2 (t=1000000 + THROTTLE - 1): ownership mismatch within window -> suppressed (count 1).
+          dateNowStub.returns(1000000 + BUCKET_WARNING_THROTTLE_MS - 1);
+          return request(authServer.server)
+            .get('/config')
+            .set('Host', HOST_NAME)
+            .expect(200);
+        })
+        .then(() => {
+          expect(consoleWarnStub).to.have.callCount(1);
+          // Call 3 (monotonic, same t): ownership 403 -> distinct reason logged independently (count 2).
+          return request(authServer.server)
+            .get('/config')
+            .set('Host', HOST_NAME)
+            .expect(200);
+        })
+        .then(() => {
+          expect(consoleWarnStub).to.have.callCount(2);
+          // Call 4 (t=1000000 + THROTTLE): ownership 403 within its own window -> suppressed (count 2).
+          dateNowStub.returns(1000000 + BUCKET_WARNING_THROTTLE_MS);
+          return request(authServer.server)
+            .get('/config')
+            .set('Host', HOST_NAME)
+            .expect(200);
+        })
+        .then(() => {
+          expect(consoleWarnStub).to.have.callCount(2);
+          // Call 5 (same t): non-404/non-403 verifyBucketOwnership error -> logged under ownership_error (count 3).
+          return request(authServer.server)
+            .get('/config')
+            .set('Host', HOST_NAME)
+            .expect(200);
+        })
+        .then(() => {
+          expect(consoleWarnStub).to.have.callCount(3);
+          // Call 6 (t + 1): ownership_error within window -> suppressed (count 3).
+          dateNowStub.returns(1000000 + BUCKET_WARNING_THROTTLE_MS + 1);
+          return request(authServer.server)
+            .get('/config')
+            .set('Host', HOST_NAME)
+            .expect(200);
+        })
+        .then(() => {
+          expect(consoleWarnStub).to.have.callCount(3);
+          // Call 7 (throttle window elapsed for ownership_mismatch) -> logged again (count 4).
+          return request(authServer.server)
+            .get('/config')
+            .set('Host', HOST_NAME)
+            .expect(200);
+        })
+        .then(() => {
+          expect(consoleWarnStub).to.have.callCount(4);
+          // Call 8 (clock jumps backward below lastLogged) -> logs and resets timestamp to 500000 (count 5).
+          dateNowStub.returns(500000);
+          return request(authServer.server)
+            .get('/config')
+            .set('Host', HOST_NAME)
+            .expect(200);
+        })
+        .then(() => {
+          expect(consoleWarnStub).to.have.callCount(5);
+          // Call 9 (within new throttle window after reset to 500000) -> suppressed (count 5).
+          dateNowStub.returns(500000 + BUCKET_WARNING_THROTTLE_MS - 1);
+          return request(authServer.server)
+            .get('/config')
+            .set('Host', HOST_NAME)
+            .expect(200);
+        })
+        .then(() => {
+          expect(consoleWarnStub).to.have.callCount(5);
+          expect(readFileStub).to.not.have.been.called;
+        });
+    });
+
+    it('treats whitespace-only GCS_BUCKET_NAME as unset and trims surrounding whitespace', () => {
+      const derivedBucketName = `gcip-iap-bucket-${K_CONFIGURATION}-${PROJECT_NUMBER}`;
+      const getProjectNumberStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectNumber')
+        .resolves(PROJECT_NUMBER);
+      stubs.push(getProjectNumberStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership')
+          .resolves();
+      stubs.push(verifyBucketOwnershipStub);
+      const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile')
+        .resolves(expectedUiConfig);
+      stubs.push(readFileStub);
+
+      process.env.GCS_BUCKET_NAME = '   \t\n  ';
+      return request(authServer.server)
+        .get('/config')
+        .expect(200)
+        .then(() => {
+          expect(verifyBucketOwnershipStub).to.have.been.calledOnce
+            .and.calledWith(derivedBucketName, PROJECT_NUMBER);
+          expect(readFileStub).to.have.been.calledOnce
+            .and.calledWith(derivedBucketName, 'config.json');
+
+          // Now restart with padded GCS_BUCKET_NAME -> trimmed and skips ownership check.
+          authServer.stop();
+          app = express();
+          process.env.GCS_BUCKET_NAME = '  custom-bucket-trimmed \n';
+          authServer = new AuthServer(app);
+          return authServer.start();
+        })
+        .then(() => {
+          return request(authServer.server)
+            .get('/config')
+            .expect(200);
+        })
+        .then(() => {
+          expect(verifyBucketOwnershipStub).to.have.been.calledOnce;
+          expect(readFileStub).to.have.been.calledTwice;
+          expect(readFileStub.secondCall).to.have.been.calledWith('custom-bucket-trimmed', 'config.json');
         });
     });
   });
@@ -2246,6 +3523,10 @@ describe('AuthServer', () => {
       const getProjectIdStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectId')
         .resolves(PROJECT_ID);
       stubs.push(getProjectIdStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership')
+          .resolves();
+      stubs.push(verifyBucketOwnershipStub);
       const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile')
         .resolves(expectedUiConfig);
       stubs.push(readFileStub);
@@ -2266,8 +3547,12 @@ describe('AuthServer', () => {
           // Metadata server initialized with expected OAuth scopes.
           expect(metadataServerSpy).to.have.been.calledOnce
             .and.calledWith(AUTH_SERVER_SCOPES);
+          // verifyBucketOwnership called before readFile for derived bucket.
+          expect(verifyBucketOwnershipStub).to.have.been.calledOnce
+            .and.calledWith(bucketName, PROJECT_NUMBER);
           // readFile called.
-          expect(readFileStub).to.have.been.calledOnce.and.calledWith(bucketName, fileName);
+          expect(readFileStub).to.have.been.calledOnce.and.calledWith(bucketName, fileName)
+            .and.calledAfter(verifyBucketOwnershipStub);
           expect(response.text).to.equal(JSON.stringify(expectedUiConfig));
         });
     });
@@ -2283,6 +3568,9 @@ describe('AuthServer', () => {
       const getProjectIdStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectId')
         .resolves(PROJECT_ID);
       stubs.push(getProjectIdStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership');
+      stubs.push(verifyBucketOwnershipStub);
       const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile')
         .resolves(expectedUiConfig);
       stubs.push(readFileStub);
@@ -2303,21 +3591,23 @@ describe('AuthServer', () => {
           // Metadata server initialized with expected OAuth scopes.
           expect(metadataServerSpy).to.have.been.calledOnce
             .and.calledWith(AUTH_SERVER_SCOPES);
+          // Explicit GCS_BUCKET_NAME skips derived-bucket ownership check.
+          expect(verifyBucketOwnershipStub).to.not.have.been.called;
           // readFile called.
           expect(readFileStub).to.have.been.calledOnce.and.calledWith(bucketName, fileName);
           expect(response.text).to.equal(JSON.stringify(expectedUiConfig));
         });
     });
 
-    it('returns expected error if GCS read file fails', () => {
-      const expectedResponse = {
+    it('returns sanitized 403 error if GCS read file fails with permission denied', () => {
+      const upstreamErrorResponse = {
         error: {
           code: 403,
           status: 'PERMISSION_DENIED',
-          message: 'Some error occurred',
+          message: `user@example.com does not have storage.objects.get access in project ${PROJECT_NUMBER}.`,
         },
       };
-      const expectedError = createError(expectedResponse);
+      const upstreamError = createError(upstreamErrorResponse);
       const personalAccessToken = 'PERSONAL_ACCESS_TOKEN';
       const getProjectNumberStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectNumber')
         .resolves(PROJECT_NUMBER);
@@ -2325,8 +3615,12 @@ describe('AuthServer', () => {
       const getProjectIdStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectId')
         .resolves(PROJECT_ID);
       stubs.push(getProjectIdStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership')
+          .resolves();
+      stubs.push(verifyBucketOwnershipStub);
       const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile')
-        .rejects(expectedError);
+        .rejects(upstreamError);
       stubs.push(readFileStub);
 
       return request(authServer.server)
@@ -2335,7 +3629,8 @@ describe('AuthServer', () => {
         .expect('Content-Type', /json/)
         .expect(403)
         .then((response) => {
-          expect(response.text).to.equal(JSON.stringify(expectedResponse));
+          expect(response.text).to.equal(JSON.stringify(ERROR_MAP.PERMISSION_DENIED));
+          expect(response.text).to.not.contain(PROJECT_NUMBER);
         });
     });
 
@@ -2382,6 +3677,10 @@ describe('AuthServer', () => {
       const getProjectNumberStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectNumber')
         .resolves(PROJECT_NUMBER);
       stubs.push(getProjectNumberStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership')
+          .resolves();
+      stubs.push(verifyBucketOwnershipStub);
       const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile')
         .rejects(new Error('Not found'));
       stubs.push(readFileStub);
@@ -2424,6 +3723,10 @@ describe('AuthServer', () => {
       const getProjectIdStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectId')
         .resolves(PROJECT_ID);
       stubs.push(getProjectIdStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership')
+          .resolves();
+      stubs.push(verifyBucketOwnershipStub);
       const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile')
         .rejects(notFoundError);
       stubs.push(readFileStub);
@@ -2489,6 +3792,10 @@ describe('AuthServer', () => {
       const getProjectIdStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectId')
         .resolves(PROJECT_ID);
       stubs.push(getProjectIdStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership')
+          .resolves();
+      stubs.push(verifyBucketOwnershipStub);
       const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile')
         .rejects(new Error('Not found'));
       stubs.push(readFileStub);
@@ -2552,6 +3859,10 @@ describe('AuthServer', () => {
       const getProjectIdStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectId')
         .resolves(PROJECT_ID);
       stubs.push(getProjectIdStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership')
+          .resolves();
+      stubs.push(verifyBucketOwnershipStub);
       const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile')
         .rejects(new Error('Not found'));
       stubs.push(readFileStub);
@@ -2618,14 +3929,14 @@ describe('AuthServer', () => {
         });
     });
 
-    it('responds with error if file not found in GCS and user does not have list permission', () => {
-      const expectedResponse = {
+    it('responds with sanitized 403 if file not found in GCS and user does not have list permission', () => {
+      const upstreamErrorResponse = {
         error: {
           code: 403,
-          message: 'EMAIL does not have storage.buckets.list access to project PROJECT_NUMBER.',
+          message: `EMAIL does not have storage.buckets.list access to project ${PROJECT_NUMBER}.`,
         },
       };
-      const expectedError = createError(expectedResponse);
+      const upstreamError = createError(upstreamErrorResponse);
       const personalAccessToken = 'PERSONAL_ACCESS_TOKEN';
       const fileName = 'config.json';
       const bucketName = `gcip-iap-bucket-${K_CONFIGURATION}-${PROJECT_NUMBER}`;
@@ -2635,11 +3946,15 @@ describe('AuthServer', () => {
       const getProjectIdStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectId')
         .resolves(PROJECT_ID);
       stubs.push(getProjectIdStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership')
+          .resolves();
+      stubs.push(verifyBucketOwnershipStub);
       const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile')
         .rejects(new Error('Not found'));
       stubs.push(readFileStub);
       const listBucketsStub = sinon.stub(storage.CloudStorageHandler.prototype, 'listBuckets')
-        .rejects(expectedError);
+        .rejects(upstreamError);
       stubs.push(listBucketsStub);
       const getTenantUiConfigStub = sinon.stub(gcip.GcipHandler.prototype, 'getTenantUiConfig');
       getTenantUiConfigStub.withArgs(`_${PROJECT_NUMBER}`).resolves(tenantUiConfigMap._);
@@ -2675,13 +3990,18 @@ describe('AuthServer', () => {
           // Metadata server initialized with expected OAuth scopes.
           expect(metadataServerSpy).to.have.been.calledOnce
             .and.calledWith(AUTH_SERVER_SCOPES);
+          // verifyBucketOwnership called before readFile.
+          expect(verifyBucketOwnershipStub).to.have.been.calledOnce
+            .and.calledWith(bucketName, PROJECT_NUMBER);
           // readFile called.
-          expect(readFileStub).to.have.been.calledOnce.and.calledWith(bucketName, fileName);
+          expect(readFileStub).to.have.been.calledOnce.and.calledWith(bucketName, fileName)
+            .and.calledAfter(verifyBucketOwnershipStub);
           // listBuckets called.
           expect(listBucketsStub).to.have.been.calledOnce;
           // getGcipConfig called next.
           expect(getGcipConfigStub).to.have.been.calledOnce;
-          expect(response.text).to.equal(JSON.stringify(expectedResponse));
+          expect(response.text).to.equal(JSON.stringify(ERROR_MAP.PERMISSION_DENIED));
+          expect(response.text).to.not.contain(PROJECT_NUMBER);
         });
     });
 
@@ -2695,6 +4015,10 @@ describe('AuthServer', () => {
       const getProjectIdStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectId')
         .resolves(PROJECT_ID);
       stubs.push(getProjectIdStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership')
+          .resolves();
+      stubs.push(verifyBucketOwnershipStub);
       const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile')
         .rejects(new Error('Not found'));
       stubs.push(readFileStub);
@@ -2761,6 +4085,10 @@ describe('AuthServer', () => {
       const getProjectIdStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectId')
         .resolves(PROJECT_ID);
       stubs.push(getProjectIdStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership')
+          .resolves();
+      stubs.push(verifyBucketOwnershipStub);
       const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile')
         .rejects(new Error('Not found'));
       const listBucketsStub = sinon.stub(storage.CloudStorageHandler.prototype, 'listBuckets')
@@ -2824,6 +4152,10 @@ describe('AuthServer', () => {
       const getProjectIdStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectId')
         .resolves(PROJECT_ID);
       stubs.push(getProjectIdStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership')
+          .resolves();
+      stubs.push(verifyBucketOwnershipStub);
       const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile')
         .rejects(new Error('Not found'));
       stubs.push(readFileStub);
@@ -2875,6 +4207,420 @@ describe('AuthServer', () => {
           // getTenantUiConfig called.
           expect(getTenantUiConfigStub).to.have.been.called;
           expect(response.text).to.equal(JSON.stringify(expectedResponse));
+        });
+    });
+
+    it('refuses to read squatted derived bucket and does not fall back to listBuckets via nock', () => {
+      const personalAccessToken = 'PERSONAL_ACCESS_TOKEN';
+      const bucketName = `gcip-iap-bucket-${K_CONFIGURATION}-${PROJECT_NUMBER}`;
+      const attackerProjectNumber = '9999999999';
+      const getProjectNumberStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectNumber')
+        .resolves(PROJECT_NUMBER);
+      stubs.push(getProjectNumberStub);
+      const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile');
+      stubs.push(readFileStub);
+      const listBucketsStub = sinon.stub(storage.CloudStorageHandler.prototype, 'listBuckets');
+      stubs.push(listBucketsStub);
+
+      const gcsScope = nock('https://storage.googleapis.com', {
+        reqheaders: {
+          'Authorization': `Bearer ${personalAccessToken}`,
+        },
+      }).get(`/storage/v1/b/${bucketName}?fields=projectNumber`)
+        .reply(200, {
+          projectNumber: attackerProjectNumber,
+        });
+
+      return request(authServer.server)
+        .get('/get_admin_config')
+        .set({'Authorization': `Bearer ${personalAccessToken}`})
+        .expect('Content-Type', /json/)
+        .expect(403)
+        .then((response) => {
+          expect(gcsScope.isDone()).to.be.true;
+          expect(readFileStub).to.not.have.been.called;
+          expect(listBucketsStub).to.not.have.been.called;
+          expect(JSON.parse(response.text)).to.deep.equal({
+            error: {
+              code: 403,
+              status: 'PERMISSION_DENIED',
+              message: storage.DEFAULT_ERROR_MESSAGE_BUCKET_OWNERSHIP,
+            },
+          });
+          expect(response.text).to.not.contain(PROJECT_NUMBER);
+          expect(response.text).to.not.contain(attackerProjectNumber);
+        });
+    });
+
+    it('falls back to listBuckets and default config when derived bucket does not exist (404) via nock', () => {
+      const personalAccessToken = 'PERSONAL_ACCESS_TOKEN';
+      const bucketName = `gcip-iap-bucket-${K_CONFIGURATION}-${PROJECT_NUMBER}`;
+      const getProjectNumberStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectNumber')
+        .resolves(PROJECT_NUMBER);
+      stubs.push(getProjectNumberStub);
+      const getProjectIdStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectId')
+        .resolves(PROJECT_ID);
+      stubs.push(getProjectIdStub);
+      const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile');
+      stubs.push(readFileStub);
+      const listBucketsStub = sinon.stub(storage.CloudStorageHandler.prototype, 'listBuckets')
+        .resolves(listBucketsResponse);
+      stubs.push(listBucketsStub);
+      const getTenantUiConfigStub = sinon.stub(gcip.GcipHandler.prototype, 'getTenantUiConfig');
+      getTenantUiConfigStub.withArgs(`_${PROJECT_NUMBER}`).resolves(tenantUiConfigMap._);
+      getTenantUiConfigStub.withArgs('tenantId1').resolves(tenantUiConfigMap.tenantId1);
+      getTenantUiConfigStub.withArgs('tenantId2').resolves(tenantUiConfigMap.tenantId2);
+      stubs.push(getTenantUiConfigStub);
+      const listIapSettingsStub = sinon.stub(iap.IapSettingsHandler.prototype, 'listIapSettings')
+        .resolves(iapSettings);
+      stubs.push(listIapSettingsStub);
+
+      const gcsScope = nock('https://storage.googleapis.com', {
+        reqheaders: {
+          'Authorization': `Bearer ${personalAccessToken}`,
+        },
+      }).get(`/storage/v1/b/${bucketName}?fields=projectNumber`)
+        .reply(404, {
+          error: {
+            code: 404,
+            message: 'The specified bucket does not exist.',
+          },
+        });
+
+      return request(authServer.server)
+        .get('/get_admin_config')
+        .set({'Authorization': `Bearer ${personalAccessToken}`, 'Host': HOST_NAME})
+        .expect('Content-Type', /json/)
+        .expect(200)
+        .then((response) => {
+          expect(gcsScope.isDone()).to.be.true;
+          expect(readFileStub).to.not.have.been.called;
+          expect(listBucketsStub).to.have.been.calledOnce;
+          expect(JSON.parse(response.text)).to.deep.equal(expectedUiConfigWithHostNameAuthDomain);
+        });
+    });
+
+    it('sanitizes 403 and preserves 401 from verifyBucketOwnership without reading or listing buckets', () => {
+      const personalAccessToken = 'PERSONAL_ACCESS_TOKEN';
+      const forbiddenError = createError({
+        error: {
+          code: 403,
+          message: `user@example.com does not have storage.buckets.get access in project ${PROJECT_NUMBER}.`,
+        },
+      });
+      const unauthenticatedResponse = {
+        error: {
+          code: 401,
+          message: 'Invalid Credentials',
+        },
+      };
+      const unauthenticatedError = createError(unauthenticatedResponse);
+      const getProjectNumberStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectNumber')
+        .resolves(PROJECT_NUMBER);
+      stubs.push(getProjectNumberStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership');
+      verifyBucketOwnershipStub.onFirstCall().rejects(forbiddenError);
+      verifyBucketOwnershipStub.onSecondCall().rejects(unauthenticatedError);
+      stubs.push(verifyBucketOwnershipStub);
+      const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile');
+      stubs.push(readFileStub);
+      const listBucketsStub = sinon.stub(storage.CloudStorageHandler.prototype, 'listBuckets');
+      stubs.push(listBucketsStub);
+
+      return request(authServer.server)
+        .get('/get_admin_config')
+        .set({'Authorization': `Bearer ${personalAccessToken}`})
+        .expect('Content-Type', /json/)
+        .expect(403)
+        .then((response) => {
+          expect(JSON.parse(response.text)).to.deep.equal(ERROR_MAP.PERMISSION_DENIED);
+          expect(response.text).to.not.contain(PROJECT_NUMBER);
+          expect(readFileStub).to.not.have.been.called;
+          expect(listBucketsStub).to.not.have.been.called;
+          return request(authServer.server)
+            .get('/get_admin_config')
+            .set({'Authorization': `Bearer ${personalAccessToken}`})
+            .expect('Content-Type', /json/)
+            .expect(401);
+        })
+        .then((response) => {
+          expect(JSON.parse(response.text)).to.deep.equal(unauthenticatedResponse);
+          expect(readFileStub).to.not.have.been.called;
+          expect(listBucketsStub).to.not.have.been.called;
+        });
+    });
+
+    it('sanitizes plain-text 403 error from GCS readFile (?alt=media) via nock without leaking project number', () => {
+      const personalAccessToken = 'PERSONAL_ACCESS_TOKEN';
+      const bucketName = `gcip-iap-bucket-${K_CONFIGURATION}-${PROJECT_NUMBER}`;
+      const getProjectNumberStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectNumber')
+        .resolves(PROJECT_NUMBER);
+      stubs.push(getProjectNumberStub);
+      const listBucketsStub = sinon.stub(storage.CloudStorageHandler.prototype, 'listBuckets');
+      stubs.push(listBucketsStub);
+
+      const gcsMetadataScope = nock('https://storage.googleapis.com', {
+        reqheaders: {
+          'Authorization': `Bearer ${personalAccessToken}`,
+        },
+      }).get(`/storage/v1/b/${bucketName}?fields=projectNumber`)
+        .reply(200, {
+          projectNumber: PROJECT_NUMBER,
+        });
+      // Plain-text 403 (non-JSON body -> cloudCompliant: false, rawResponse: string, statusCode: 403).
+      const gcsReadScope = nock('https://storage.googleapis.com', {
+        reqheaders: {
+          'Authorization': `Bearer ${personalAccessToken}`,
+        },
+      }).get(`/storage/v1/b/${bucketName}/o/config.json?alt=media`)
+        .reply(403, `user@example.com does not have storage.objects.get access to ${bucketName}/config.json.`);
+
+      return request(authServer.server)
+        .get('/get_admin_config')
+        .set({'Authorization': `Bearer ${personalAccessToken}`})
+        .expect('Content-Type', /json/)
+        .expect(403)
+        .then((response) => {
+          expect(gcsMetadataScope.isDone()).to.be.true;
+          expect(gcsReadScope.isDone()).to.be.true;
+          expect(listBucketsStub).to.not.have.been.called;
+          expect(JSON.parse(response.text)).to.deep.equal(ERROR_MAP.PERMISSION_DENIED);
+          expect(response.text).to.not.contain(PROJECT_NUMBER);
+        });
+    });
+
+    it('does not fall back to listBuckets on non-404 HTTP errors containing "not found"', () => {
+      const personalAccessToken = 'PERSONAL_ACCESS_TOKEN';
+      const badRequestResponse = {
+        error: {
+          code: 400,
+          status: 'INVALID_ARGUMENT',
+          message: 'Resource not found in request.',
+        },
+      };
+      const badRequestError = createError(badRequestResponse);
+      const forbiddenWithNotFoundError = createError({
+        error: {
+          code: 403,
+          status: 'PERMISSION_DENIED',
+          message: 'Bucket not found or access denied.',
+        },
+      });
+      const getProjectNumberStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectNumber')
+        .resolves(PROJECT_NUMBER);
+      stubs.push(getProjectNumberStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership');
+      verifyBucketOwnershipStub.onFirstCall().rejects(badRequestError);
+      verifyBucketOwnershipStub.onSecondCall().rejects(forbiddenWithNotFoundError);
+      stubs.push(verifyBucketOwnershipStub);
+      const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile');
+      stubs.push(readFileStub);
+      const listBucketsStub = sinon.stub(storage.CloudStorageHandler.prototype, 'listBuckets');
+      stubs.push(listBucketsStub);
+
+      return request(authServer.server)
+        .get('/get_admin_config')
+        .set({'Authorization': `Bearer ${personalAccessToken}`})
+        .expect('Content-Type', /json/)
+        .expect(400)
+        .then((response) => {
+          expect(JSON.parse(response.text)).to.deep.equal(badRequestResponse);
+          expect(readFileStub).to.not.have.been.called;
+          expect(listBucketsStub).to.not.have.been.called;
+          return request(authServer.server)
+            .get('/get_admin_config')
+            .set({'Authorization': `Bearer ${personalAccessToken}`})
+            .expect('Content-Type', /json/)
+            .expect(403);
+        })
+        .then((response) => {
+          expect(JSON.parse(response.text)).to.deep.equal(ERROR_MAP.PERMISSION_DENIED);
+          expect(readFileStub).to.not.have.been.called;
+          expect(listBucketsStub).to.not.have.been.called;
+        });
+    });
+
+    it('preserves 401 Invalid Credentials errors from readFile and listBuckets', () => {
+      const personalAccessToken = 'PERSONAL_ACCESS_TOKEN';
+      const unauthenticatedResponse = {
+        error: {
+          code: 401,
+          message: 'Invalid Credentials',
+        },
+      };
+      const unauthenticatedError = createError(unauthenticatedResponse);
+      const notFoundError = createError({
+        error: {
+          code: 404,
+          message: 'Not Found',
+        },
+      });
+      const getProjectNumberStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectNumber')
+        .resolves(PROJECT_NUMBER);
+      stubs.push(getProjectNumberStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership');
+      // Call 0: ownership OK -> readFile returns 401.
+      verifyBucketOwnershipStub.onCall(0).resolves();
+      // Call 1: ownership 404 -> listBuckets returns 401.
+      verifyBucketOwnershipStub.onCall(1).rejects(notFoundError);
+      // Call 2: ownership OK -> readFile 404 -> listBuckets returns 401.
+      verifyBucketOwnershipStub.onCall(2).resolves();
+      stubs.push(verifyBucketOwnershipStub);
+      const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile');
+      readFileStub.onCall(0).rejects(unauthenticatedError);
+      readFileStub.onCall(1).rejects(notFoundError);
+      stubs.push(readFileStub);
+      const listBucketsStub = sinon.stub(storage.CloudStorageHandler.prototype, 'listBuckets')
+        .rejects(unauthenticatedError);
+      stubs.push(listBucketsStub);
+
+      // 401 from readFile passes through unmodified without calling listBuckets.
+      return request(authServer.server)
+        .get('/get_admin_config')
+        .set({'Authorization': `Bearer ${personalAccessToken}`})
+        .expect('Content-Type', /json/)
+        .expect(401)
+        .then((response) => {
+          expect(JSON.parse(response.text)).to.deep.equal(unauthenticatedResponse);
+          expect(readFileStub).to.have.been.calledOnce;
+          expect(listBucketsStub).to.not.have.been.called;
+
+          // 401 from listBuckets after verifyBucketOwnership 404 passes through unmodified.
+          return request(authServer.server)
+            .get('/get_admin_config')
+            .set({'Authorization': `Bearer ${personalAccessToken}`})
+            .expect('Content-Type', /json/)
+            .expect(401);
+        })
+        .then((response) => {
+          expect(JSON.parse(response.text)).to.deep.equal(unauthenticatedResponse);
+          expect(readFileStub).to.have.been.calledOnce;
+          expect(listBucketsStub).to.have.been.calledOnce;
+
+          // 401 from listBuckets after readFile 404 passes through unmodified.
+          return request(authServer.server)
+            .get('/get_admin_config')
+            .set({'Authorization': `Bearer ${personalAccessToken}`})
+            .expect('Content-Type', /json/)
+            .expect(401);
+        })
+        .then((response) => {
+          expect(JSON.parse(response.text)).to.deep.equal(unauthenticatedResponse);
+          expect(readFileStub).to.have.been.calledTwice;
+          expect(listBucketsStub).to.have.been.calledTwice;
+        });
+    });
+
+    it('preserves plain-text 401 Invalid Credentials from GCS readFile (?alt=media) via nock', () => {
+      const personalAccessToken = 'PERSONAL_ACCESS_TOKEN';
+      const bucketName = `gcip-iap-bucket-${K_CONFIGURATION}-${PROJECT_NUMBER}`;
+      const getProjectNumberStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectNumber')
+        .resolves(PROJECT_NUMBER);
+      stubs.push(getProjectNumberStub);
+      const listBucketsStub = sinon.stub(storage.CloudStorageHandler.prototype, 'listBuckets');
+      stubs.push(listBucketsStub);
+
+      const gcsMetadataScope = nock('https://storage.googleapis.com', {
+        reqheaders: {
+          'Authorization': `Bearer ${personalAccessToken}`,
+        },
+      }).get(`/storage/v1/b/${bucketName}?fields=projectNumber`)
+        .reply(200, {
+          projectNumber: PROJECT_NUMBER,
+        });
+      // Real GCS ?alt=media returns plain-text 401 ("Invalid Credentials"), which handleError maps
+      // to HTTP 500 UNKNOWN with message "Invalid Credentials" (matched by admin-ui.ts reauth flow).
+      const gcsReadScope = nock('https://storage.googleapis.com', {
+        reqheaders: {
+          'Authorization': `Bearer ${personalAccessToken}`,
+        },
+      }).get(`/storage/v1/b/${bucketName}/o/config.json?alt=media`)
+        .reply(401, 'Invalid Credentials');
+
+      return request(authServer.server)
+        .get('/get_admin_config')
+        .set({'Authorization': `Bearer ${personalAccessToken}`})
+        .expect('Content-Type', /json/)
+        .expect(500)
+        .then((response) => {
+          expect(gcsMetadataScope.isDone()).to.be.true;
+          expect(gcsReadScope.isDone()).to.be.true;
+          expect(listBucketsStub).to.not.have.been.called;
+          expect(JSON.parse(response.text)).to.deep.equal({
+            error: {
+              code: 500,
+              status: 'UNKNOWN',
+              message: 'Invalid Credentials',
+            },
+          });
+        });
+    });
+
+    it('does not treat JSON SyntaxError containing "not found" as 404 and sanitizes verifyBucketOwnership 400s', () => {
+      process.env.K_CONFIGURATION = 'Legacy_Upper';
+      const personalAccessToken = 'PERSONAL_ACCESS_TOKEN';
+      const bucketName = `gcip-iap-bucket-${process.env.K_CONFIGURATION}-${PROJECT_NUMBER}`;
+      const syntaxError = new SyntaxError('Unexpected token "not found" is not valid JSON');
+      const invalidNameError = createError({
+        error: {
+          code: 400,
+          status: 'INVALID_ARGUMENT',
+          message: `Invalid bucket name: '${bucketName}'`,
+        },
+      });
+      const getProjectNumberStub = sinon.stub(metadata.MetadataServer.prototype, 'getProjectNumber')
+        .resolves(PROJECT_NUMBER);
+      stubs.push(getProjectNumberStub);
+      const verifyBucketOwnershipStub =
+        sinon.stub(storage.CloudStorageHandler.prototype, 'verifyBucketOwnership');
+      verifyBucketOwnershipStub.onCall(0).resolves();
+      verifyBucketOwnershipStub.onCall(1).rejects(invalidNameError);
+      stubs.push(verifyBucketOwnershipStub);
+      const readFileStub = sinon.stub(storage.CloudStorageHandler.prototype, 'readFile')
+        .rejects(syntaxError);
+      stubs.push(readFileStub);
+      const listBucketsStub = sinon.stub(storage.CloudStorageHandler.prototype, 'listBuckets');
+      stubs.push(listBucketsStub);
+
+      // 1. Corrupt config.json throwing SyntaxError with "not found" does not fall back to listBuckets.
+      return request(authServer.server)
+        .get('/get_admin_config')
+        .set({'Authorization': `Bearer ${personalAccessToken}`})
+        .expect('Content-Type', /json/)
+        .expect(500)
+        .then((response) => {
+          expect(JSON.parse(response.text)).to.deep.equal({
+            error: {
+              code: 500,
+              status: 'UNKNOWN',
+              message: syntaxError.message,
+            },
+          });
+          expect(readFileStub).to.have.been.calledOnce;
+          expect(listBucketsStub).to.not.have.been.called;
+
+          // 2. Derived verifyBucketOwnership 400 echoing derived bucket name is sanitized.
+          return request(authServer.server)
+            .get('/get_admin_config')
+            .set({'Authorization': `Bearer ${personalAccessToken}`})
+            .expect('Content-Type', /json/)
+            .expect(400);
+        })
+        .then((response) => {
+          expect(JSON.parse(response.text)).to.deep.equal({
+            error: {
+              code: 400,
+              status: 'INVALID_ARGUMENT',
+              message: DEFAULT_ERROR_MESSAGE_ACCESS_DERIVED_BUCKET,
+            },
+          });
+          expect(response.text).to.not.contain(PROJECT_NUMBER);
+          expect(response.text).to.not.contain(bucketName);
+          expect(readFileStub).to.have.been.calledOnce;
+          expect(listBucketsStub).to.not.have.been.called;
         });
     });
   });

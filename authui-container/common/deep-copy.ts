@@ -42,8 +42,8 @@ export function deepEqual(a: any, b: any): boolean {
              Object.keys(a).length === Object.keys(b).length) {
     // Match properties one by one.
     for (const prop in a) {
-      if (a.hasOwnProperty(prop)) {
-        if (!b.hasOwnProperty(prop) ||
+      if (Object.prototype.hasOwnProperty.call(a, prop)) {
+        if (!Object.prototype.hasOwnProperty.call(b, prop) ||
             !deepEqual(a[prop], b[prop])) {
           return false;
         }
@@ -75,20 +75,20 @@ export function deepExtend(target: any, source: any): any {
   if (!(source instanceof Object)) {
     return source;
   }
-  switch (source.constructor) {
-    case Date:
+  switch (Object.getPrototypeOf(source)) {
+    case Date.prototype:
       // Treat Dates like scalars; if the target date object had any child
       // properties - they will be lost!
       const dateValue = (source as any) as Date;
       return new Date(dateValue.getTime());
 
-    case Object:
+    case Object.prototype:
       if (target === undefined) {
         target = {};
       }
       break;
 
-    case Array:
+    case Array.prototype:
       // Always copy the array source and overwrite the target.
       target = [];
       break;
@@ -99,10 +99,15 @@ export function deepExtend(target: any, source: any): any {
   }
 
   for (const prop in source) {
-    if (!source.hasOwnProperty(prop)) {
+    if (!Object.prototype.hasOwnProperty.call(source, prop)) {
       continue;
     }
-    target[prop] = deepExtend(target[prop], source[prop]);
+    if (prop === '__proto__' || prop === 'constructor' || prop === 'prototype') {
+      continue;
+    }
+    const targetValue = Object.prototype.hasOwnProperty.call(target, prop) ?
+        target[prop] : undefined;
+    target[prop] = deepExtend(targetValue, source[prop]);
   }
 
   return target;

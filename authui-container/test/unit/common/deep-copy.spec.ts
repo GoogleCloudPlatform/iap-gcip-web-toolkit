@@ -54,6 +54,50 @@ describe('deepCopy()', () => {
     expect(sourceCopy).to.deep.equal(source);
     expect(sourceCopy.g).to.equal(source.g);
   });
+
+  it('should ignore prototype-polluting keys and not mutate Object.prototype', () => {
+    const protoSource = JSON.parse(
+      '{"a":1,"__proto__":{"polluted":true},' +
+      '"prototype":{"pollutedProto":true},' +
+      '"nested":{"__proto__":{"pollutedNested":true},"b":2},' +
+      '"toString":{"pollutedToString":true}}');
+    const ctorSource = JSON.parse(
+      '{"a":2,"constructor":{"prototype":{"pollutedCtor":true}}}');
+    const nullProtoSource = JSON.parse('{"__proto__":null,"x":1}');
+    try {
+      const protoResult = deepCopy(protoSource);
+      const ctorResult = deepCopy(ctorSource);
+      const nullProtoResult = deepCopy(nullProtoSource);
+      expect(({} as any).polluted).to.be.undefined;
+      expect(({} as any).pollutedCtor).to.be.undefined;
+      expect(({} as any).pollutedProto).to.be.undefined;
+      expect(({} as any).pollutedNested).to.be.undefined;
+      expect((Object.prototype.toString as any).pollutedToString).to.be.undefined;
+      expect(protoResult).to.deep.equal({
+        a: 1,
+        nested: {b: 2},
+        toString: {pollutedToString: true},
+      });
+      expect(ctorResult).to.deep.equal({a: 2});
+      expect(nullProtoResult).to.deep.equal({x: 1});
+      expect(Object.getPrototypeOf(protoResult)).to.equal(Object.prototype);
+      expect(Object.getPrototypeOf(protoResult.nested)).to.equal(Object.prototype);
+      expect(Object.getPrototypeOf(nullProtoResult)).to.equal(Object.prototype);
+      expect(Object.prototype.hasOwnProperty.call(ctorResult, 'constructor')).to.be.false;
+      expect(Object.prototype.hasOwnProperty.call(protoResult, 'prototype')).to.be.false;
+    } finally {
+      delete (Object.prototype as any).polluted;
+      delete (Object.prototype as any).pollutedCtor;
+      delete (Object.prototype as any).pollutedProto;
+      delete (Object.prototype as any).pollutedNested;
+      delete (Object.prototype.toString as any).pollutedToString;
+    }
+  });
+
+  it('should safely copy objects with an own hasOwnProperty key', () => {
+    const source = JSON.parse('{"hasOwnProperty":"value","a":1}');
+    expect(deepCopy(source)).to.deep.equal({hasOwnProperty: 'value', a: 1});
+  });
 });
 
 describe('deepExtend()', () => {
@@ -85,6 +129,19 @@ describe('deepExtend()', () => {
     expect(target).to.deep.equal(expectedResult);
   });
 
+  it('should recursively merge existing own nested plain objects on target', () => {
+    const existingNested = {keep: 1, overwrite: 'old'};
+    const target: any = {nested: existingNested, untouched: true};
+    const source = {nested: {overwrite: 'new', add: 2}};
+
+    expect(deepExtend(target, source)).to.equal(target);
+    expect(target.nested).to.equal(existingNested);
+    expect(target).to.deep.equal({
+      nested: {keep: 1, overwrite: 'new', add: 2},
+      untouched: true,
+    });
+  });
+
   it('should successfully extend a function', () => {
     const nullFunction = () => {
       // null function.
@@ -104,6 +161,50 @@ describe('deepExtend()', () => {
       if (target.hasOwnProperty(prop)) {
         expect(target[prop]).to.deep.equal(source[prop]);
       }
+    }
+  });
+
+  it('should ignore prototype-polluting keys and not mutate Object.prototype', () => {
+    const target: any = {existing: true};
+    const protoSource = JSON.parse(
+      '{"__proto__":{"polluted":true},' +
+      '"prototype":{"pollutedProto":true},' +
+      '"toString":{"pollutedToString":true},' +
+      '"safe":42}');
+    const ctorSource = JSON.parse(
+      '{"constructor":{"prototype":{"pollutedCtor":true}},"fromCtor":true}');
+    const nullProtoTarget: any = {};
+    const fnTarget: any = function testFn() {
+      // Empty function target for prototype guard test.
+    };
+    try {
+      expect(deepExtend(target, protoSource)).to.equal(target);
+      expect(deepExtend(target, ctorSource)).to.equal(target);
+      expect(deepExtend(nullProtoTarget, JSON.parse('{"__proto__":null,"x":1}')))
+        .to.equal(nullProtoTarget);
+      expect(deepExtend(fnTarget, JSON.parse('{"prototype":{"pollutedFnProto":true},"ok":1}')))
+        .to.equal(fnTarget);
+      expect(({} as any).polluted).to.be.undefined;
+      expect(({} as any).pollutedCtor).to.be.undefined;
+      expect(({} as any).pollutedProto).to.be.undefined;
+      expect((Object.prototype.toString as any).pollutedToString).to.be.undefined;
+      expect(fnTarget.prototype.pollutedFnProto).to.be.undefined;
+      expect(fnTarget.ok).to.equal(1);
+      expect(Object.getPrototypeOf(target)).to.equal(Object.prototype);
+      expect(Object.getPrototypeOf(nullProtoTarget)).to.equal(Object.prototype);
+      expect(target).to.deep.equal({
+        existing: true,
+        safe: 42,
+        fromCtor: true,
+        toString: {pollutedToString: true},
+      });
+      expect(Object.prototype.hasOwnProperty.call(target, 'constructor')).to.be.false;
+      expect(Object.prototype.hasOwnProperty.call(target, 'prototype')).to.be.false;
+    } finally {
+      delete (Object.prototype as any).polluted;
+      delete (Object.prototype as any).pollutedCtor;
+      delete (Object.prototype as any).pollutedProto;
+      delete (Object.prototype.toString as any).pollutedToString;
     }
   });
 });
@@ -212,5 +313,17 @@ describe('deepEqual()', () => {
 
     expect(deepEqual(obj1, obj2)).to.be.true;
     expect(deepEqual(obj1, obj3)).to.be.false;
+  });
+
+  it('should safely compare objects with an own hasOwnProperty key', () => {
+    const obj1 = JSON.parse('{"hasOwnProperty":"value","a":1}');
+    const obj2 = JSON.parse('{"hasOwnProperty":"value","a":1}');
+    const obj3 = JSON.parse('{"hasOwnProperty":"other","a":1}');
+    const obj4 = {x: 1, a: 1};
+
+    expect(deepEqual(obj1, obj2)).to.be.true;
+    expect(deepEqual(obj1, obj3)).to.be.false;
+    expect(deepEqual(obj4, obj1)).to.be.false;
+    expect(deepEqual(obj1, obj4)).to.be.false;
   });
 });

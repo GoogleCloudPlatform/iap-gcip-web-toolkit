@@ -260,3 +260,9 @@ Update zlib to 1.3.dfsg+really1.3.1-1+deb13u1 in distroless base image for vulne
 gcr.io/gcip-iap/authui@sha256:c58da12112303f26463de27f988d37654ee15b3f0cc00146c9586f5250790b52
 
 Validate Host and X-Forwarded-Host headers against trusted IAP and Identity Platform domains and decouple cached default config to prevent authDomain cache poisoning.
+
+#v1.1.0
+
+gcr.io/gcip-iap/authui@sha256:051dcf5bc74cba0d175de9f3a391d0b6f7390131170ee6f0f6bdc0ddcec3afd9
+
+Verify that auto-derived GCS configuration buckets belong to the current GCP project before reading or writing, harden configuration helpers and validator against prototype pollution, and sanitize raw GCS error details on admin endpoints. Breaking change: Cloud Run service accounts and `/admin` callers relying on the default auto-derived GCS bucket now require `storage.buckets.get` permission on that bucket; alternatively, set an explicit `GCS_BUCKET_NAME` or configure `UI_CONFIG` with `ALLOW_ADMIN=false`.
