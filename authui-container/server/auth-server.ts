@@ -20,7 +20,7 @@ import { Server } from 'http';
 import { isIP } from 'net';
 import { URL } from 'url';
 import { MetadataServer } from './api/metadata-server';
-import { CloudStorageHandler } from './api/cloud-storage-handler';
+import { CloudStorageHandler, isBucketOwnershipError } from './api/cloud-storage-handler';
 import { ErrorResponse, ERROR_MAP } from '../server/utils/error';
 import { isNonNullObject, isSafeString } from '../common/validator';
 import { deepCopy } from '../common/deep-copy';
@@ -28,7 +28,7 @@ import { DefaultUiConfigBuilder } from '../common/config-builder';
 import { UiConfig } from '../common/config';
 import { IapSettingsHandler, IapSettings } from './api/iap-settings-handler';
 import { GcipHandler, TenantUiConfig, GcipConfig } from './api/gcip-handler';
-import { isLastCharLetterOrNumber } from '../common/index';
+import { addReadonlyGetter, isLastCharLetterOrNumber } from '../common/index';
 import { createProxyMiddleware } from 'http-proxy-middleware';
 
 // Defines the Auth server OAuth scopes needed for internal usage.
@@ -40,6 +40,8 @@ export const AUTH_SERVER_SCOPES = [
 
 // Configuration file name.
 const CONFIG_FILE_NAME = 'config.json';
+// Prefix used when auto-deriving the default GCS configuration bucket name.
+const DERIVED_BUCKET_PREFIX = 'gcip-iap-bucket-';
 // The current hosted UI version.
 export const HOSTED_UI_VERSION = '__XXX_HOSTED_UI_VERSION_XXX__';
 // The maximum allowed length of a GCS bucket.
@@ -47,6 +49,18 @@ export const MAX_BUCKET_STRING_LENGTH = 63;
 // Character to substitute at the end of a bucket name to ensure it
 // ends with a letter or number.
 export const ALLOWED_LAST_CHAR = '0';
+// Minimum interval between repeated derived-bucket ownership warnings per AuthServer instance.
+export const BUCKET_WARNING_THROTTLE_MS = 60 * 1000;
+// Error message returned when accessing the default derived GCS bucket fails with HTTP 400
+// and the upstream GCS error would otherwise echo the derived bucket name or project number.
+export const DEFAULT_ERROR_MESSAGE_ACCESS_DERIVED_BUCKET =
+    'Unable to access the default GCS configuration bucket. ' +
+    'Set GCS_BUCKET_NAME to a valid bucket owned by this project.';
+// Error message returned when creating the default derived GCS bucket fails with HTTP 400
+// and the upstream GCS error would otherwise echo the derived bucket name or project number.
+export const DEFAULT_ERROR_MESSAGE_CREATE_DERIVED_BUCKET =
+    'Unable to create the default GCS configuration bucket. ' +
+    'Set GCS_BUCKET_NAME to a valid bucket owned by this project.';
 // Matches a multi-label RFC 1123 hostname (lowercase ASCII letters, digits, hyphens).
 const VALID_HOSTNAME_REGEXP =
     /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
@@ -74,6 +88,150 @@ interface TrustedHosts {
 /** Cached default UI config paired with hostnames trusted for authDomain overrides. */
 interface DefaultConfigWithTrustedHosts extends TrustedHosts {
   config: UiConfig;
+}
+
+/** Resolved GCS bucket name and whether it was auto-derived from the project number. */
+interface BucketInfo {
+  bucketName: string;
+  isDerived: boolean;
+  projectNumber?: string;
+}
+
+/** Warning category keys used for per-instance derived-bucket ownership log throttling. */
+type BucketWarningReason = 'ownership_mismatch' | 'ownership_forbidden' | 'ownership_error';
+
+/**
+ * Extracts the HTTP status code from a request error, if present.
+ * @param error The error to inspect.
+ * @return The numeric HTTP status code, or undefined if unavailable.
+ */
+function getErrorStatusCode(error: any): number | undefined {
+  return error && typeof error.statusCode === 'number' ? error.statusCode : undefined;
+}
+
+/**
+ * Checks whether an error indicates a missing GCS bucket or object (HTTP 404).
+ * Never classifies bucket ownership errors, JSON SyntaxErrors, or non-404 HTTP errors as not-found.
+ * @param error The error to inspect.
+ * @return Whether the error represents a not-found response.
+ */
+function isNotFoundError(error: any): boolean {
+  if (!error || error instanceof SyntaxError || isBucketOwnershipError(error)) {
+    return false;
+  }
+  const statusCode = getErrorStatusCode(error);
+  if (statusCode === 404) {
+    return true;
+  }
+  return statusCode === undefined &&
+      typeof error.message === 'string' &&
+      error.message.toLowerCase().indexOf('not found') !== -1;
+}
+
+/**
+ * Checks whether an error represents an HTTP 403 Forbidden response.
+ * @param error The error to inspect.
+ * @return Whether the error is a 403 response.
+ */
+function isForbiddenError(error: any): boolean {
+  return getErrorStatusCode(error) === 403;
+}
+
+/**
+ * Checks whether an error represents an HTTP 409 Conflict response.
+ * @param error The error to inspect.
+ * @return Whether the error is a 409 response.
+ */
+function isConflictError(error: any): boolean {
+  return getErrorStatusCode(error) === 409;
+}
+
+/**
+ * Checks whether an error message or raw upstream payload contains sensitive
+ * derived-bucket details (such as the derived bucket name, its prefix, or project number).
+ * @param error The error to inspect.
+ * @param bucketName The derived GCS bucket name.
+ * @param projectNumber The numeric GCP project number, if available.
+ * @return Whether the error appears to include sensitive derived-bucket info.
+ */
+function containsSensitiveDerivedInfo(
+    error: any,
+    bucketName: string,
+    projectNumber?: string): boolean {
+  if (!error) {
+    return false;
+  }
+  const needles = [bucketName, projectNumber, DERIVED_BUCKET_PREFIX]
+      .filter((value): value is string => typeof value === 'string' && value.length > 0)
+      .map((value) => value.toLowerCase());
+  if (!needles.length) {
+    return false;
+  }
+  const haystacks: string[] = [];
+  if (typeof error.message === 'string') {
+    haystacks.push(error.message.toLowerCase());
+  }
+  if (typeof error.rawResponse === 'string') {
+    haystacks.push(error.rawResponse.toLowerCase());
+  } else if (error.rawResponse && typeof error.rawResponse === 'object') {
+    try {
+      haystacks.push(JSON.stringify(error.rawResponse).toLowerCase());
+    } catch (e) {
+      // Fail closed and sanitize if rawResponse cannot be serialized for inspection.
+      return true;
+    }
+  }
+  return haystacks.some((text) => needles.some((needle) => text.indexOf(needle) !== -1));
+}
+
+/**
+ * Sanitizes raw GCS 403 responses on admin endpoints so upstream error messages
+ * cannot leak the target GCP project number to unauthorized callers.
+ * Preserves bucket ownership errors (which contain no project number) and non-403 errors.
+ * @param error The error returned by a GCS operation.
+ * @return Either a generic 403 PERMISSION_DENIED error or the original error.
+ */
+function sanitizeAdminForbiddenError(error: any): any {
+  if (!isForbiddenError(error) || isBucketOwnershipError(error)) {
+    return error;
+  }
+  const sanitizedError = new Error(ERROR_MAP.PERMISSION_DENIED.error.message);
+  addReadonlyGetter(sanitizedError, 'cloudCompliant', true);
+  addReadonlyGetter(sanitizedError, 'statusCode', ERROR_MAP.PERMISSION_DENIED.error.code);
+  addReadonlyGetter(sanitizedError, 'rawResponse', ERROR_MAP.PERMISSION_DENIED);
+  return sanitizedError;
+}
+
+/**
+ * Sanitizes raw GCS 400 responses on auto-derived bucket operations when the upstream
+ * validation error echoes the derived bucket name, its prefix, or the project number (GCS
+ * validates bucket names before checking IAM).
+ * @param error The error returned by the GCS bucket operation.
+ * @param bucketName The derived GCS bucket name.
+ * @param projectNumber The numeric GCP project number, if available.
+ * @param fallbackMessage The sanitized error message to return.
+ * @return Either a sanitized 400 error or the original error.
+ */
+function sanitizeDerivedBucketBadRequestError(
+    error: any,
+    bucketName: string,
+    projectNumber: string | undefined,
+    fallbackMessage: string): any {
+  if (getErrorStatusCode(error) !== 400 ||
+      !containsSensitiveDerivedInfo(error, bucketName, projectNumber)) {
+    return error;
+  }
+  const sanitizedError = new Error(fallbackMessage);
+  addReadonlyGetter(sanitizedError, 'cloudCompliant', true);
+  addReadonlyGetter(sanitizedError, 'statusCode', 400);
+  addReadonlyGetter(sanitizedError, 'rawResponse', {
+    error: {
+      code: 400,
+      status: 'INVALID_ARGUMENT',
+      message: fallbackMessage,
+    },
+  });
+  return sanitizedError;
 }
 
 /**
@@ -227,14 +385,16 @@ export class AuthServer {
   public server: Server;
   /** Metadata server instance. */
   private metadataServer: MetadataServer;
-  /** Bucket name where custom configurations will be stored. */
-  private bucketName: string | null;
+  /** Resolved GCS bucket info where custom configurations will be stored. */
+  private bucketInfo: BucketInfo | null;
   /** GCIP API handler. */
   private gcipHandler: GcipHandler;
   /** IAP settings handler. */
   private iapSettingsHandler: IapSettingsHandler;
   /** Default config promise. This stores the default config and trusted hostnames in memory. */
   private defaultConfigPromise: Promise<DefaultConfigWithTrustedHosts | null> | null;
+  /** Last emitted warning timestamps (ms) per warning category for per-instance throttling. */
+  private lastBucketWarningTimestamps: {[reason in BucketWarningReason]?: number};
 
   /**
    * Creates an instance of the auth server using the specified express application instance.
@@ -246,7 +406,8 @@ export class AuthServer {
     // For example to read the default app configuration.
     // For write operations, the admin OAuth access token is used.
     this.metadataServer = new MetadataServer(AUTH_SERVER_SCOPES, log);
-    this.bucketName = null;
+    this.bucketInfo = null;
+    this.lastBucketWarningTimestamps = {};
     // GCIP handler used to construct the default configuration file and to populate
     // the web UI config (apiKey + authDomain).
     this.gcipHandler = new GcipHandler(this.metadataServer, this.metadataServer);
@@ -463,6 +624,29 @@ export class AuthServer {
   }
 
   /**
+   * Emits a Cloud Run structured JSON WARNING for derived-bucket ownership failures,
+   * throttled per warning reason on this AuthServer instance to avoid log flooding
+   * on unauthenticated GET /config traffic.
+   * @param reason The warning category key used for throttling.
+   * @param message The structured warning message to emit.
+   */
+  private logBucketOwnershipWarning(reason: BucketWarningReason, message: string) {
+    const now = Date.now();
+    const lastLogged = this.lastBucketWarningTimestamps[reason];
+    if (lastLogged !== undefined &&
+        now >= lastLogged &&
+        now - lastLogged < BUCKET_WARNING_THROTTLE_MS) {
+      return;
+    }
+    this.lastBucketWarningTimestamps[reason] = now;
+    // tslint:disable-next-line:no-console
+    console.warn(JSON.stringify({
+      severity: 'WARNING',
+      message,
+    }));
+  }
+
+  /**
    * @return A promise that resolves with the current UI config.
    * The hostname parameter is used to override the authDomain to the hostname of the signin-page, i.e the requester UI.
    */
@@ -482,11 +666,40 @@ export class AuthServer {
     }
     // Parse config from GCS bucket if available.
     const cloudStorageHandler = new CloudStorageHandler(this.metadataServer, this.metadataServer);
-    return this.getBucketName()
-      .then((bucketName) => {
+    return this.getBucketInfo()
+      .then(({ bucketName, isDerived, projectNumber }) => {
+        if (isDerived) {
+          return cloudStorageHandler.verifyBucketOwnership(bucketName, projectNumber || '')
+            .catch((error) => {
+              if (isBucketOwnershipError(error)) {
+                this.logBucketOwnershipWarning(
+                    'ownership_mismatch',
+                    'Default GCS configuration bucket failed project ownership verification; ' +
+                    'falling back to default configuration. Set GCS_BUCKET_NAME to a bucket ' +
+                    'owned by this project, or set UI_CONFIG to use a custom configuration.');
+              } else if (isForbiddenError(error)) {
+                this.logBucketOwnershipWarning(
+                    'ownership_forbidden',
+                    'Unable to verify default GCS configuration bucket ownership (HTTP 403); ' +
+                    'falling back to default configuration. The Cloud Run service account may ' +
+                    'lack storage.buckets.get permission on the bucket, or the default bucket ' +
+                    'name may be owned by another project. Grant storage.buckets.get on the ' +
+                    'bucket, or set GCS_BUCKET_NAME (owned by this project) or UI_CONFIG.');
+              } else if (!isNotFoundError(error)) {
+                this.logBucketOwnershipWarning(
+                    'ownership_error',
+                    'Unable to verify default GCS configuration bucket ownership; ' +
+                    'falling back to default configuration. Ensure the Cloud Run service ' +
+                    'account can access the bucket, or set GCS_BUCKET_NAME (owned by this ' +
+                    'project) or UI_CONFIG.');
+              }
+              throw error;
+            })
+            .then(() => cloudStorageHandler.readFile(bucketName, CONFIG_FILE_NAME));
+        }
         return cloudStorageHandler.readFile(bucketName, CONFIG_FILE_NAME);
       })
-      .catch((error) => {
+      .catch(() => {
         // If not available in GCS, use default config.
         if (!this.defaultConfigPromise) {
           // Default config should be retrieved once and cached in memory without
@@ -641,14 +854,20 @@ export class AuthServer {
     return configCopy;
   }
 
-  /** @return A promise that resolves with the service GCS bucket name. */
-  private getBucketName(): Promise<string> {
-    const bucketPrefix = `gcip-iap-bucket-${process.env.K_CONFIGURATION}-`;
-    if (this.bucketName) {
-      return Promise.resolve(this.bucketName);
-    } else if (process.env.GCS_BUCKET_NAME) {
-      this.bucketName = process.env.GCS_BUCKET_NAME;
-      return Promise.resolve(this.bucketName);
+  /** @return A promise that resolves with the service GCS bucket info. */
+  private getBucketInfo(): Promise<BucketInfo> {
+    const bucketPrefix = `${DERIVED_BUCKET_PREFIX}${process.env.K_CONFIGURATION}-`;
+    if (this.bucketInfo) {
+      return Promise.resolve(this.bucketInfo);
+    }
+    const configuredBucketName = typeof process.env.GCS_BUCKET_NAME === 'string' ?
+        process.env.GCS_BUCKET_NAME.trim() : '';
+    if (configuredBucketName) {
+      this.bucketInfo = {
+        bucketName: configuredBucketName,
+        isDerived: false,
+      };
+      return Promise.resolve(this.bucketInfo);
     }
     return this.metadataServer.getProjectNumber()
       .then((projectNumber) => {
@@ -663,8 +882,12 @@ export class AuthServer {
           computedBucketName =
             computedBucketName.substr(0, computedBucketName.length - 1) + ALLOWED_LAST_CHAR;
         }
-        this.bucketName = computedBucketName;
-        return this.bucketName;
+        this.bucketInfo = {
+          bucketName: computedBucketName,
+          isDerived: true,
+          projectNumber,
+        };
+        return this.bucketInfo;
       });
   }
 
@@ -679,35 +902,44 @@ export class AuthServer {
       accessToken: string,
       hostname: string,
       forwardedHostHeader?: string | string[]): Promise<UiConfig | null> {
-    let bucketName: string;
     const fileName = CONFIG_FILE_NAME;
     // Required OAuth scope: https://www.googleapis.com/auth/devstorage.read_write
     const accessTokenManager = {
       getAccessToken: () => Promise.resolve(accessToken),
     };
     const cloudStorageHandler = new CloudStorageHandler(this.metadataServer, accessTokenManager);
-    // Check bucket exists first.
-    return this.getBucketName()
-      .then((retrievedBucketName) => {
-        bucketName = retrievedBucketName;
-        return cloudStorageHandler.readFile(bucketName, fileName);
-      })
-      .catch((error) => {
-        if ((error.message && error.message.toLowerCase().indexOf('not found') !== -1) ||
-            error.statusCode === 404) {
-          // Since we can't check permissions on a non-existant bucket,
-          // check user can list buckets.
-          return cloudStorageHandler.listBuckets()
-            .then(() => {
-              // If not found, but user can list buckets, return default config.
-              // Otherwise throw an error.
-              return this.getDefaultConfig().then((defaultConfig) => {
-                return this.applyTrustedAuthDomain(defaultConfig, hostname, forwardedHostHeader);
+    // Verify derived bucket ownership before reading config from GCS.
+    return this.getBucketInfo()
+      .then(({ bucketName, isDerived, projectNumber }) => {
+        const readConfigPromise = isDerived ?
+            cloudStorageHandler.verifyBucketOwnership(bucketName, projectNumber || '')
+              .catch((error) => {
+                throw sanitizeDerivedBucketBadRequestError(
+                    error, bucketName, projectNumber, DEFAULT_ERROR_MESSAGE_ACCESS_DERIVED_BUCKET);
+              })
+              .then(() => {
+                return cloudStorageHandler.readFile(bucketName, fileName);
+              }) :
+            cloudStorageHandler.readFile(bucketName, fileName);
+        return readConfigPromise.catch((error) => {
+          if (isNotFoundError(error)) {
+            // Since we can't check permissions on a non-existent bucket or file,
+            // check user can list buckets in this project.
+            return cloudStorageHandler.listBuckets()
+              .catch((listErr) => {
+                throw sanitizeAdminForbiddenError(listErr);
+              })
+              .then(() => {
+                // If not found, but user can list buckets, return default config.
+                // Otherwise throw an error.
+                return this.getDefaultConfig().then((defaultConfig) => {
+                  return this.applyTrustedAuthDomain(defaultConfig, hostname, forwardedHostHeader);
+                });
               });
-            });
-        }
-        throw error;
-      })
+          }
+          throw sanitizeAdminForbiddenError(error);
+        });
+      });
   }
 
   /**
@@ -717,30 +949,53 @@ export class AuthServer {
    * @return A promise that resolves on successful saving.
    */
   private setConfigForAdmin(accessToken: string, customConfig: any): Promise<void> {
-    let bucketName: string;
     const fileName = CONFIG_FILE_NAME;
     // Required OAuth scope: https://www.googleapis.com/auth/devstorage.read_write
     const accessTokenManager = {
       getAccessToken: () => Promise.resolve(accessToken),
     };
     const cloudStorageHandler = new CloudStorageHandler(this.metadataServer, accessTokenManager);
-    // Check bucket exists first.
-    return this.getBucketName()
-      .then((retrievedBucketName) => {
-        bucketName = retrievedBucketName;
-        return cloudStorageHandler.readFile(bucketName, fileName);
-      })
-      .catch((error) => {
-        if ((error.message && error.message.toLowerCase().indexOf('not found') !== -1) ||
-          error.statusCode === 404) {
-          // Create bucket.
-          return cloudStorageHandler.createBucket(bucketName);
-        }
-        throw error;
-      })
-      .then(() => {
-        // Bucket either exists or just created. Write update file to it.
-        return cloudStorageHandler.writeFile(bucketName, fileName, customConfig);
+    // Verify derived bucket ownership before creating or writing; for explicit GCS_BUCKET_NAME,
+    // write directly and only create the bucket if the bucket itself does not exist (HTTP 404).
+    return this.getBucketInfo()
+      .then(({ bucketName, isDerived, projectNumber }) => {
+        const writeConfigPromise = isDerived ?
+            cloudStorageHandler.verifyBucketOwnership(bucketName, projectNumber || '')
+              .catch((error) => {
+                if (isNotFoundError(error)) {
+                  // Create bucket in this project.
+                  return cloudStorageHandler.createBucket(bucketName)
+                    .catch((createErr) => {
+                      if (isConflictError(createErr)) {
+                        // Concurrent saves may race on bucket creation (HTTP 409).
+                        // Re-verify ownership before writing so a mid-flight squat fails closed.
+                        return cloudStorageHandler.verifyBucketOwnership(
+                            bucketName, projectNumber || '');
+                      }
+                      throw sanitizeDerivedBucketBadRequestError(
+                          createErr, bucketName, projectNumber,
+                          DEFAULT_ERROR_MESSAGE_CREATE_DERIVED_BUCKET);
+                    });
+                }
+                throw sanitizeDerivedBucketBadRequestError(
+                    error, bucketName, projectNumber, DEFAULT_ERROR_MESSAGE_ACCESS_DERIVED_BUCKET);
+              })
+              .then(() => {
+                // Bucket exists and is verified owned by this project. Write config file.
+                return cloudStorageHandler.writeFile(bucketName, fileName, customConfig);
+              }) :
+            cloudStorageHandler.writeFile(bucketName, fileName, customConfig)
+              .catch((error) => {
+                if (isNotFoundError(error)) {
+                  // Bucket does not exist yet. Create it and retry writing config.json.
+                  return cloudStorageHandler.createBucket(bucketName)
+                    .then(() => cloudStorageHandler.writeFile(bucketName, fileName, customConfig));
+                }
+                throw error;
+              });
+        return writeConfigPromise.catch((error) => {
+          throw sanitizeAdminForbiddenError(error);
+        });
       });
   }
 

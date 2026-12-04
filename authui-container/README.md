@@ -432,6 +432,27 @@ The default GCS bucket name where the configuration is saved is
 `gcip-iap-bucket-${CLOUD_RUN_SERVICE_NAME}-${PROJECT_NUMBER}`. A custom bucket
 name can be provided via the `GCS_BUCKET_NAME` environment variable.
 
+When using the default auto-derived bucket name (i.e. `GCS_BUCKET_NAME` is not
+set), the server verifies that the bucket belongs to the current GCP project
+before reading or writing `config.json`. Both the Cloud Run service account
+(for `/config`) and admin callers using `/admin` (`/get_admin_config` and
+`/set_admin_config`) therefore require `storage.buckets.get` permission on that
+bucket in addition to their object permissions (`storage.objects.get` and, for
+admin writes, `storage.objects.create`/`storage.objects.delete`). `/admin`
+callers also require project-level `storage.buckets.list` (when the bucket or
+`config.json` is missing) and `storage.buckets.create` (when the bucket does not
+exist yet).
+`storage.buckets.get` is included in `roles/storage.admin` and
+`roles/storage.legacyBucketReader` (which can only be granted on individual
+buckets, not at the project level), is not included in
+`roles/storage.objectViewer` or `roles/storage.objectAdmin`, and is inherited by
+`roles/owner`, `roles/editor`, and `roles/viewer` only when default bucket-level
+legacy convenience bindings are present. If your service account or admin users
+lack `storage.buckets.get`, grant it on the config bucket, configure an explicit
+`GCS_BUCKET_NAME` owned by your project (for both `/config` and `/admin`), or
+set `UI_CONFIG` with `ALLOW_ADMIN=false` (to serve static `/config` without
+Cloud Storage).
+
 If the customized configuration file is accidentally cleared by deleting it
 from Cloud Storage or by removing the config environment variable, the Auth UI
 will gracefully fall back to the default in-memory settings.
@@ -478,19 +499,21 @@ the Cloud Run service powering the authentication UI:
   reporting issues. Sensitive data will not be logged. This is disabled by
   default.
 - **UI_CONFIG**: When manually provided, this will be used as the customized
-  Auth UI configuration JSON string. Using this environment variable to store
-  the customized config avoids reading and writing to a GCS bucket to load and
-  store the configuration. If an invalid configuration is provided, it will be
+  Auth UI configuration JSON string for `/config`, avoiding GCS reads when
+  serving the sign-in page. Note that `/admin` (`/get_admin_config` and
+  `/set_admin_config`) still reads from and writes to GCS unless `ALLOW_ADMIN`
+  is set to `false` or `0`. If an invalid configuration is provided, it will be
   ignored and the default or any existing GCS configuration is used instead.
   Use the `/admin` UI to customize the configuration before copying as it will
   validate the data before allowing you to copy it. This minimizes any errors
   in the JSON format.
 - **GCS_BUCKET_NAME**: When manually provided, this will override the default
-  GCS bucket name for storing. The default bucket name is
-  `gcip-iap-bucket-${CLOUD_RUN_SERVICE_NAME}-${PROJECT_NUMBER}`. A custom
-  bucket name can be provided via the GCS_BUCKET_NAME environment variable.
-  The configuration file is saved in the bucket under the filename
-  `config.json`.
+  GCS bucket name for storing the configuration and skip automatic
+  project-ownership verification (ensure the configured bucket is owned by your
+  project). Surrounding whitespace is trimmed, and whitespace-only values are
+  treated as unset. The default bucket name is
+  `gcip-iap-bucket-${CLOUD_RUN_SERVICE_NAME}-${PROJECT_NUMBER}`. The
+  configuration file is saved in the bucket under the filename `config.json`.
 - **ALLOW_ADMIN**: Used to disable `/admin` path (by passing `0` or `false`).
   Enabled by default.
 

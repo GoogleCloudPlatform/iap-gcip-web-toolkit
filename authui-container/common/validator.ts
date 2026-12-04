@@ -353,7 +353,7 @@ export class JsonObjectValidator {
       for (const entry of obj[prefixKey]) {
         this.validateRequired(entry, components.slice(1), path);
       }
-    } else if (obj.hasOwnProperty(component)) {
+    } else if (Object.prototype.hasOwnProperty.call(obj, component)) {
       this.validateRequired(obj[component], components.slice(1), path);
     } else {
       throw new Error(`Missing required field "${path}"`);
@@ -410,7 +410,10 @@ export class JsonObjectValidator {
       }
     } else if (isNonNullObject(obj) && !isEmptyObject(obj)) {
       for (const key in obj) {
-        if (obj.hasOwnProperty(key)) {
+        if (Object.prototype.hasOwnProperty.call(obj, key)) {
+          if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+            throw new Error(`Invalid key or type "${pathSoFar.concat(key).join('.')}"`);
+          }
           pathSoFar.push(key);
           this.validateJson(obj[key], pathSoFar);
           pathSoFar.pop();

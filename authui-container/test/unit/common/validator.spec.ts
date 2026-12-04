@@ -974,5 +974,43 @@ describe('JsonObjectValidator', () => {
         requiredJsonObjectValidator.validate({top: {}});
       }).to.throw('Missing required field "top.*"');
     });
+
+    it('should throw on top-level and nested prototype-polluting keys even under wildcards', () => {
+      const dangerousKeys = ['__proto__', 'constructor', 'prototype'];
+      dangerousKeys.forEach((key) => {
+        const topLevelPayload = JSON.parse(`{"${key}":{"key1":"some-string"}}`);
+        expect(() => {
+          jsonObjectValidator.validate(topLevelPayload);
+        }).to.throw(`Invalid key or type "${key}"`);
+
+        const nestedWildcardPayload = JSON.parse(
+          `{"b2":{"key3":{"key4":{"key5":{"${key}":"valid"}}}}}`);
+        expect(() => {
+          jsonObjectValidator.validate(nestedWildcardPayload);
+        }).to.throw(`Invalid key or type "b2.key3.key4.key5.${key}"`);
+      });
+    });
+
+    it('should handle objects with an own hasOwnProperty key safely', () => {
+      const validWithHasOwnProperty = JSON.parse(
+        '{"b2":{"key3":{"key4":{"key5":{"hasOwnProperty":"valid"}}}}}');
+      expect(() => {
+        jsonObjectValidator.validate(validWithHasOwnProperty);
+      }).not.to.throw();
+
+      const requiredJsonObjectValidator = new JsonObjectValidator({
+        '*': {
+          validator: (input: any) => {
+            if (!isString(input)) {
+              throw new Error('invalid "top" type');
+            }
+          },
+        },
+      }, ['top']);
+      const missingRequiredWithHasOwnProperty = JSON.parse('{"hasOwnProperty":"hello"}');
+      expect(() => {
+        requiredJsonObjectValidator.validate(missingRequiredWithHasOwnProperty);
+      }).to.throw('Missing required field "top"');
+    });
   });
 });

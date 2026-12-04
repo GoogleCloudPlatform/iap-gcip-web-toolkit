@@ -15,6 +15,7 @@
 import {AuthenticatedRequestHandler} from './authenticated-request-handler';
 import {AccessTokenManager} from './token-manager';
 import {ApplicationData} from './metadata-server';
+import {addReadonlyGetter} from '../../common/index';
 
 /** Interface defining the bucket related metadata as returned by server. */
 interface Bucket {
@@ -49,6 +50,9 @@ const GCS_WRITE_FILE_URL =
     'https://storage.googleapis.com/upload/storage/v1/b/{bucketName}/o?uploadType=media&name={fileName}';
 /** GCS list buckets permissions endpoint. */
 const GCS_LIST_BUCKETS_URL = GCS_CREATE_BUCKET_URL;
+/** GCS bucket metadata endpoint for verifying bucket project ownership. */
+const GCS_BUCKET_METADATA_URL =
+    'https://storage.googleapis.com/storage/v1/b/{bucketName}?fields=projectNumber';
 /** Default error message to show when a GCS bucket cannot be created. */
 export const DEFAULT_ERROR_MESSAGE_CREATE_BUCKET = 'Unable to create GCS bucket.';
 /** Default error message to show when a GCS bucket file cannot be read. */
@@ -57,8 +61,43 @@ export const DEFAULT_ERROR_MESSAGE_READ_FILE = 'Unable to read GCS file.';
 export const DEFAULT_ERROR_MESSAGE_WRITE_FILE = 'Unable to write to GCS file.';
 /** Default error message to show when GCS buckets cannot be listed. */
 export const DEFAULT_ERROR_MESSAGE_LIST_BUCKETS = 'Unable to list GCS buckets.';
+/** Default error message to show when GCS bucket metadata cannot be read. */
+export const DEFAULT_ERROR_MESSAGE_BUCKET_METADATA = 'Unable to read GCS bucket metadata.';
+/** Error message returned when a derived GCS bucket is not owned by the expected project. */
+export const DEFAULT_ERROR_MESSAGE_BUCKET_OWNERSHIP =
+    'The default GCS configuration bucket is not owned by this project. ' +
+    'Set GCS_BUCKET_NAME to a bucket owned by this project, or set UI_CONFIG with ' +
+    'ALLOW_ADMIN=false to serve static configuration without GCS.';
 /** Network request timeout duration. */
 const TIMEOUT_DURATION = 10000;
+
+/**
+ * Creates a cloud-compliant 403 error indicating bucket project-ownership verification failed.
+ * @return The ownership mismatch error.
+ */
+export function createBucketOwnershipError(): Error {
+  const error = new Error(DEFAULT_ERROR_MESSAGE_BUCKET_OWNERSHIP);
+  addReadonlyGetter(error, 'isBucketOwnershipError', true);
+  addReadonlyGetter(error, 'cloudCompliant', true);
+  addReadonlyGetter(error, 'statusCode', 403);
+  addReadonlyGetter(error, 'rawResponse', {
+    error: {
+      code: 403,
+      status: 'PERMISSION_DENIED',
+      message: DEFAULT_ERROR_MESSAGE_BUCKET_OWNERSHIP,
+    },
+  });
+  return error;
+}
+
+/**
+ * Checks whether an error was raised by failed bucket project-ownership verification.
+ * @param error The error to inspect.
+ * @return Whether the error is a bucket ownership mismatch error.
+ */
+export function isBucketOwnershipError(error: any): boolean {
+  return Boolean(error && error.isBucketOwnershipError === true);
+}
 
 /**
  * Utility used to make API calls to GCS. This supports the ability to create
@@ -70,6 +109,7 @@ export class CloudStorageHandler {
   private readFileHandler: AuthenticatedRequestHandler;
   private writeFileHandler: AuthenticatedRequestHandler;
   private listBucketsHandler: AuthenticatedRequestHandler;
+  private bucketMetadataHandler: AuthenticatedRequestHandler;
   /**
    * Instantiates a Cloud Storage API handler.
    * @param app The application data.
@@ -98,6 +138,55 @@ export class CloudStorageHandler {
       url: GCS_LIST_BUCKETS_URL,
       timeout: TIMEOUT_DURATION,
     }, this.accessTokenManager, app.log.bind(app));
+    this.bucketMetadataHandler = new AuthenticatedRequestHandler({
+      method: 'GET',
+      url: GCS_BUCKET_METADATA_URL,
+      timeout: TIMEOUT_DURATION,
+    }, this.accessTokenManager, app.log.bind(app));
+  }
+
+  /**
+   * Verifies that the specified bucket belongs to the expected GCP project.
+   * GCS bucket names are globally unique, so a predictably derived bucket name
+   * may have been pre-created in an untrusted project. Fails closed if the
+   * project number is missing, malformed, or does not match.
+   * @param bucketName The name of the bucket to check.
+   * @param expectedProjectNumber The numeric GCP project number expected to own the bucket.
+   * @return A promise that resolves when ownership matches and rejects otherwise.
+   */
+  verifyBucketOwnership(bucketName: string, expectedProjectNumber: string): Promise<void> {
+    const normalizedExpected = typeof expectedProjectNumber === 'string' ?
+        expectedProjectNumber.trim() : '';
+    if (typeof bucketName !== 'string' || !bucketName.trim() || !/^\d+$/.test(normalizedExpected)) {
+      return Promise.reject(createBucketOwnershipError());
+    }
+    return this.bucketMetadataHandler.send({
+      urlParams: {
+        bucketName: encodeURIComponent(bucketName),
+      },
+    }, DEFAULT_ERROR_MESSAGE_BUCKET_METADATA).then((httpResponse) => {
+      let metadata: any;
+      if (typeof httpResponse.body === 'object' && httpResponse.body !== null) {
+        metadata = httpResponse.body;
+      } else if (typeof httpResponse.body === 'string') {
+        try {
+          metadata = JSON.parse(httpResponse.body);
+        } catch (e) {
+          this.app.log(`Unable to parse GCS bucket metadata for ${bucketName}.`);
+          throw createBucketOwnershipError();
+        }
+      }
+      const rawProjectNumber = metadata && metadata.projectNumber;
+      const actualProjectNumber =
+          (typeof rawProjectNumber === 'string' || typeof rawProjectNumber === 'number') ?
+              String(rawProjectNumber).trim() : '';
+      if (!/^\d+$/.test(actualProjectNumber) || actualProjectNumber !== normalizedExpected) {
+        this.app.log(
+            `GCS bucket ${bucketName} is owned by project ${actualProjectNumber || 'unknown'}, ` +
+            `expected ${normalizedExpected}. Refusing to access bucket.`);
+        throw createBucketOwnershipError();
+      }
+    });
   }
 
   /**
