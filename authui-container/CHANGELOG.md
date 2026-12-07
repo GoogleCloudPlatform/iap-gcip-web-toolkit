@@ -265,4 +265,10 @@ Validate Host and X-Forwarded-Host headers against trusted IAP and Identity Plat
 
 gcr.io/gcip-iap/authui@sha256:051dcf5bc74cba0d175de9f3a391d0b6f7390131170ee6f0f6bdc0ddcec3afd9
 
-Verify that auto-derived GCS configuration buckets belong to the current GCP project before reading or writing, harden configuration helpers and validator against prototype pollution, and sanitize raw GCS error details on admin endpoints. Breaking change: Cloud Run service accounts and `/admin` callers relying on the default auto-derived GCS bucket now require `storage.buckets.get` permission on that bucket; alternatively, set an explicit `GCS_BUCKET_NAME` or configure `UI_CONFIG` with `ALLOW_ADMIN=false`.
+Verify that auto-derived GCS configuration buckets belong to the current GCP project before reading or writing, harden configuration helpers and validator against prototype pollution, and sanitize raw GCS error details on admin endpoints. Breaking change: Cloud Run service accounts and `/admin` callers relying on the default auto-derived GCS bucket now require `storage.buckets.get` permission on that bucket; without it, `/config` logs a `WARNING` in Cloud Logging and falls back to the default in-memory configuration (HTTP 200) instead of loading `config.json`, and `/admin` fails closed with HTTP 403. Alternatively, set an explicit `GCS_BUCKET_NAME` or configure `UI_CONFIG` with `ALLOW_ADMIN=false`.
+
+#v1.1.1
+
+gcr.io/gcip-iap/authui@sha256:9497e07d31e9b5afbc7209ec7fbaa9dcc697fc29ee63f6cfead9a02c5d42b172
+
+Update http-proxy-middleware to 2.0.12 for vulnerability remediation (CVE-2026-140102, CVE-2026-140103)
