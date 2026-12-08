@@ -447,11 +447,15 @@ exist yet).
 buckets, not at the project level), is not included in
 `roles/storage.objectViewer` or `roles/storage.objectAdmin`, and is inherited by
 `roles/owner`, `roles/editor`, and `roles/viewer` only when default bucket-level
-legacy convenience bindings are present. If your service account or admin users
-lack `storage.buckets.get`, grant it on the config bucket, configure an explicit
-`GCS_BUCKET_NAME` owned by your project (for both `/config` and `/admin`), or
-set `UI_CONFIG` with `ALLOW_ADMIN=false` (to serve static `/config` without
-Cloud Storage).
+legacy convenience bindings are present. Without `storage.buckets.get` (or if
+the bucket is not owned by the current project), `/config` logs a structured
+`WARNING` in Cloud Logging and falls back to the default in-memory configuration
+(returning HTTP 200 without loading `config.json` from GCS), while `/admin`
+(`/get_admin_config` and `/set_admin_config`) fails closed with HTTP 403. If
+your service account or admin users lack `storage.buckets.get`, grant it on the
+config bucket, configure an explicit `GCS_BUCKET_NAME` owned by your project
+(for both `/config` and `/admin`), or set `UI_CONFIG` with `ALLOW_ADMIN=false`
+(to serve static `/config` without Cloud Storage).
 
 If the customized configuration file is accidentally cleared by deleting it
 from Cloud Storage or by removing the config environment variable, the Auth UI
@@ -554,12 +558,13 @@ the `/admin` panel. Redeploying a revision will have no effect in this case.
 It is important to keep updating the Cloud Run service on a regular basis to
 pick up the latest bug fixes and security patches.
 
-To alleviate concerns of breaking changes, the hosted UI will ensure backward
-compatibility so updates should not be disruptive. Other measures can also be
-taken to avoid issues being accidentally introduced. For example, a new
-revision can be deployed and traffic can be diverted to it gradually via the
-Cloud Run UI so if issues are detected, traffic can be ramped down and
-diverted back to the older stable revision.
+The hosted UI aims to maintain backward compatibility so routine updates are not
+disruptive, though security fixes may occasionally require configuration changes
+(noted in [CHANGELOG.md](./CHANGELOG.md)). Other measures can also be taken to
+avoid issues being accidentally introduced. For example, a new revision can be
+deployed and traffic can be diverted to it gradually via the Cloud Run UI so if
+issues are detected, traffic can be ramped down and diverted back to the older
+stable revision.
 
 You can also check the latest UI builds in the [CHANGELOG.md](./CHANGELOG.md)
 to keep track of all the hosted UI changes since your UI was deployed. You can
