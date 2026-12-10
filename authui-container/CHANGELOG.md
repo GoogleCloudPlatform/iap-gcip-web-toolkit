@@ -272,3 +272,9 @@ Verify that auto-derived GCS configuration buckets belong to the current GCP pro
 gcr.io/gcip-iap/authui@sha256:9497e07d31e9b5afbc7209ec7fbaa9dcc697fc29ee63f6cfead9a02c5d42b172
 
 Update http-proxy-middleware to 2.0.12 for vulnerability remediation (CVE-2026-140102, CVE-2026-140103)
+
+#v1.1.2
+
+gcr.io/gcip-iap/authui@sha256:b95fe1fb38ebf147b1546fd24105063f2d001167dee601bccce6bcf28a96b104
+
+Update glibc to 2.41-12+deb13u6 in distroless base image for vulnerability remediation (CVE-2026-121757, CVE-2026-115819, CVE-2026-100290, CVE-2026-84243, CVE-2026-126765, CVE-2026-136270, CVE-2026-124024, CVE-2026-121758)
